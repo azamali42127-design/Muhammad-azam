@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">RANI AI</string>
+    <string name="voice_service_channel_name">RANI Live Voice Session</string>
+    <string name="reminder_channel_name">RANI Reminders</string>
+</resources>

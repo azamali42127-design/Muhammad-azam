@@ -1,0 +1,90 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-sans: 'DM Sans', 'Noto Sans Devanagari', system-ui, sans-serif;
+    --font-urdu: 'Noto Nastaliq Urdu', 'DM Sans', serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.font-urdu {
+  font-family: var(--font-urdu);
+  direction: rtl;
+  text-align: right;
+  line-height: 2.15;
+}
+
+.font-devanagari {
+  font-family: 'Noto Sans Devanagari', var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes rani-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.96;
+  }
+  50% {
+    transform: scale(1.022);
+    opacity: 1;
+  }
+}
+
+@keyframes rani-speak-ring {
+  0% {
+    transform: scale(0.98);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.25;
+  }
+  100% {
+    transform: scale(0.98);
+    opacity: 0.65;
+  }
+}
+
+@keyframes rani-listen-wave {
+  0%, 100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-rani-breathe {
+  animation: rani-breathe 4s ease-in-out infinite;
+}
+
+.animate-rani-speak {
+  animation: rani-speak-ring 1.3s ease-in-out infinite;
+}
+
+.animate-rani-wave {
+  animation: rani-listen-wave 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rani-breathe,
+  .animate-rani-speak,
+  .animate-rani-wave {
+    animation: none;
+  }
+}

@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.RaniAI" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.RaniAI.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#020617</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_rani_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.RaniAI</item>
+    </style>
+</resources>

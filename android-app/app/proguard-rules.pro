@@ -1,0 +1,4 @@
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keep class com.ranai.assistant.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
