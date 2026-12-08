@@ -1,22 +1,25 @@
-میں نے تمام گفتگو اور اردو الفاظ کے بغیر، صرف ورک فلو کوڈ صاف ستھرے انداز میں نیچے دے دیا ہے تاکہ آپ اسے آسانی سے کاپی کر سکیں:
+
 name: Build APK
+
 on:
-push:
-branches: [ main ]
+  push:
+    branches: [ main ]
+
 jobs:
-build:
-runs-on: ubuntu-latest
-steps:
-- uses: actions/checkout@v4
-- name: set up JDK 17
-uses: actions/setup-java@v4
-with:
-distribution: 'temurin'
-java-version: '17'
-- name: Build with Gradle
-run: ./gradlew assembleDebug
-- name: Upload APK
-uses: actions/upload-artifact@v4
-with:
-name: app-debug
-path: app/build/outputs/apk/debug/app-debug.apk
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
+    - name: Build with Gradle
+      run: ./gradlew assembleDebug
+    - name: Upload APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: app-debug
+        path: app/build/outputs/apk/debug/app-debug.apk
+
