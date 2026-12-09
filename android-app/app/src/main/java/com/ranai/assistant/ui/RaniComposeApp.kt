@@ -1,6 +1,35 @@
-package com.rnai.assistant.ui
+name: Android APK build
 
-import androidx.compose.runtime.Composable
-import androidx.compose.material3.Text—
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
-Composable fun RaniComposeApp() { Text(text = "
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.9
+
+      - name: Build Debug APK
+        working-directory: android-app
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: '**/build/outputs/apk/debug/*.apk'
