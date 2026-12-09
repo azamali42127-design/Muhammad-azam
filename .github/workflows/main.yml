@@ -25,6 +25,7 @@ jobs:
           gradle-version: 8.7
 
       - name: Build Debug APK
+        working-directory: android-app
         run: gradle assembleDebug --stacktrace
 
       - name: Upload APK Artifact
