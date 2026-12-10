@@ -1,26 +1,32 @@
 package com.ranai.assistant.data
 
-import com.ranai.assistant.core.SecurityManager
+import com.ranai.assistant.BuildConfig
+
+import com.ranai.assistant.data.security.SecurityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
 import okhttp3.Cookie
 import okhttp3.CookieJar
+
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class RaniApiClient(private val securityManager: SecurityManager) {
+
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
-    private val baseUrl = BuildConfig.BACKEND_BASE_URL.trimEnd('/')
-    private val baseHttpUrl: HttpUrl? = baseUrl.toHttpUrlOrNull()
+
+    private val baseUrl = if (BuildConfig.DEBUG) {
+        "http://10.0.2.2:8000"
+    } else {
+        BuildConfig.BACKEND_URL
+    }
 
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -38,330 +44,126 @@ class RaniApiClient(private val securityManager: SecurityManager) {
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val now = System.currentTimeMillis()
+            val host = url.host
             val result = mutableListOf<Cookie>()
-            val existing = cookieStore[url.host]
+            val existing = cookieStore[host]
             if (existing != null) {
                 synchronized(existing) {
-                    existing.removeAll { it.expiresAt <= now }
+                    existing.removeAll { it.expiresAt < now }
                     result.addAll(existing)
-                }
-            }
-            if (baseHttpUrl != null && url.host == baseHttpUrl.host) {
-                if (result.none { it.name == "aistudio_auth_flow_test" }) {
-                    result.add(
-                        Cookie.Builder()
-                            .name("aistudio_auth_flow_test")
-                            .value("1")
-                            .domain(url.host)
-                            .path("/")
-                            .secure()
-                            .build()
-                    )
-                }
-                if (result.none { it.name == "__SECURE-aistudio_auth_flow_may_set_cookies" }) {
-                    result.add(
-                        Cookie.Builder()
-                            .name("__SECURE-aistudio_auth_flow_may_set_cookies")
-                            .value("true")
-                            .domain(url.host)
-                            .path("/")
-                            .secure()
-                            .build()
-                    )
                 }
             }
             return result
         }
     }
 
-    private val client = OkHttpClient.Builder()
+    private val okHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(65, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-
-    @Volatile
-    private var sessionPrimed = false
-
-    private fun looksLikeHtml(raw: String, contentType: String?): Boolean {
-        val trimmed = raw.trimStart().lowercase()
-        val ct = contentType.orEmpty().lowercase()
-        return ct.contains("text/html") ||
-            trimmed.startsWith("<!doctype") ||
-            trimmed.startsWith("<html") ||
-            trimmed.startsWith("<!")
-    }
-
-    private fun checkPrivateLoginRedirect(finalUrl: HttpUrl, rawBody: String) {
-        val host = finalUrl.host.lowercase()
-        val path = finalUrl.encodedPath.lowercase()
-        if (host.contains("accounts.google.com") || path.contains("servicelogin") || rawBody.contains("accounts.google.com/ServiceLogin")) {
-            throw IllegalStateException(
-                "Access blocked (accounts.google.com). Please make the app Public / Shared in AI Studio and use the Shared URL."
-            )
-        }
-    }
-
-    private fun validateBackendUrl() {
-        if (baseUrl.isBlank() || baseUrl.contains("example.invalid") || !baseUrl.startsWith("https://")) {
-            throw IllegalStateException("Valid HTTPS backend URL not configured.")
-        }
-    }
-
-    private fun ensureBackendCookieSession(force: Boolean = false) {
-        validateBackendUrl()
-        if (sessionPrimed && !force) return
-        if (force) {
-            sessionPrimed = false
-            baseHttpUrl?.host?.let { cookieStore.remove(it) }
-        }
-
-        for (attempt in 1..2) {
-            val req = Request.Builder()
-                .url("$baseUrl/api/health")
-                .header("Accept", "application/json")
-                .header("X-Requested-With", "com.ranai.assistant")
-                .get()
-                .build()
-            client.newCall(req).execute().use { res ->
-                val raw = res.body?.string().orEmpty()
-                val ct = res.header("content-type")
-                checkPrivateLoginRedirect(res.request.url, raw)
-                if (res.isSuccessful && !looksLikeHtml(raw, ct)) {
-                    sessionPrimed = true
-                    return
-                }
-                if (attempt == 2 && looksLikeHtml(raw, ct)) {
-                    throw IllegalStateException(
-                        "Received HTML instead of JSON from server. Check internet or use Shared App link. (HTTP ${res.code})"
-                    )
-                }
-            }
-        }
-    }
-
-    private fun parseJsonOrThrow(raw: String, httpCode: Int, contentType: String?, finalUrl: HttpUrl): JSONObject {
-        checkPrivateLoginRedirect(finalUrl, raw)
-        if (looksLikeHtml(raw, contentType)) {
-            throw IllegalStateException(
-                "Received HTML instead of JSON from server. Please try again. (HTTP $httpCode)"
-            )
-        }
-        if (raw.isBlank()) return JSONObject()
-        return try {
-            JSONObject(raw)
-        } catch (_: Exception) {
-            throw IllegalStateException("Server response is not valid JSON (HTTP $httpCode).")
-        }
-    }
-
-    private fun handleHttpError(responseCode: Int, parsed: JSONObject) {
-        if (responseCode == 401 || parsed.optString("code") == "SESSION_EXPIRED") {
-            securityManager.saveSessionToken(null)
-            throw IllegalStateException("SESSION_EXPIRED (401): Session expired. Please log in again.")
-        }
-        val msg = parsed.optString("error").ifBlank { "Server request failed (HTTP $responseCode)" }
-        throw IllegalStateException(msg)
-    }
-
-    suspend fun checkBackendHealth(): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun checkBankHealth(): JSONObject = withContext(Dispatchers.IO) {
         ensureBackendCookieSession(force = true)
-        executeGetJson("/api/health", allowRetry = false)
+        executeGetJson("/api/health")
     }
 
-    suspend fun postJson(path: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        ensureBackendCookieSession()
-        executePostJson(path, body, allowRetry = true)
-    }
-
-    private fun executePostJson(path: String, body: JSONObject, allowRetry: Boolean): JSONObject {
-        val reqBuilder = Request.Builder()
-            .url("$baseUrl$path")
-            .header("Accept", "application/json")
-            .header("X-Requested-With", "com.ranai.assistant")
-            .post(body.toString().toRequestBody(jsonMediaType))
-
-        securityManager.getSessionToken()?.let { token ->
-            reqBuilder.header("Authorization", "Bearer $token")
-        }
-
-        client.newCall(reqBuilder.build()).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            val ct = response.header("content-type")
-            if (allowRetry && looksLikeHtml(raw, ct)) {
-                ensureBackendCookieSession(force = true)
-                return executePostJson(path, body, allowRetry = false)
-            }
-            val parsed = parseJsonOrThrow(raw, response.code, ct, response.request.url)
-            if (!response.isSuccessful) {
-                handleHttpError(response.code, parsed)
-            }
-            parsed
-        }
-    }
-
-    suspend fun getJson(path: String): JSONObject = withContext(Dispatchers.IO) {
-        ensureBackendCookieSession()
-        executeGetJson(path, allowRetry = true)
-    }
-
-    private fun executeGetJson(path: String, allowRetry: Boolean): JSONObject {
-        val reqBuilder = Request.Builder()
-            .url("$baseUrl$path")
-            .header("Accept", "application/json")
-            .header("X-Requested-With", "com.ranai.assistant")
-            .get()
-        securityManager.getSessionToken()?.let { token ->
-            reqBuilder.header("Authorization", "Bearer $token")
-        }
-        client.newCall(reqBuilder.build()).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            val ct = response.header("content-type")
-            if (allowRetry && looksLikeHtml(raw, ct)) {
-                ensureBackendCookieSession(force = true)
-                return executeGetJson(path, allowRetry = false)
-            }
-            val parsed = parseJsonOrThrow(raw, response.code, ct, response.request.url)
-            if (!response.isSuccessful) {
-                handleHttpError(response.code, parsed)
-            }
-            parsed
-        }
-    }
-
-    suspend fun sendChatMessage(conversationId: String?, message: String): Pair<String?, String> = withContext(Dispatchers.IO) {
-        ensureBackendCookieSession()
-        executeChatStream(conversationId, message, allowRetry = true)
-    }
-
-    private fun executeChatStream(conversationId: String?, message: String, allowRetry: Boolean): Pair<String?, String> {
-        val payload = JSONObject().apply {
-            if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
-            put("message", message)
-        }
-        val reqBuilder = Request.Builder()
-            .url("$baseUrl/api/chat/stream")
-            .header("Accept", "text/event-stream, application/json")
-            .header("X-Requested-With", "com.ranai.assistant")
-            .post(payload.toString().toRequestBody(jsonMediaType))
-        securityManager.getSessionToken()?.let { token ->
-            reqBuilder.header("Authorization", "Bearer $token")
-        }
-
-        val reply = StringBuilder()
-        var resolvedConvId = conversationId
-        client.newCall(reqBuilder.build()).execute().use { response ->
-            val ct = response.header("content-type")
-            if (!response.isSuccessful) {
-                val rawErr = response.body?.string().orEmpty()
-                if (allowRetry && looksLikeHtml(rawErr, ct)) {
-                    ensureBackendCookieSession(force = true)
-                    return executeChatStream(conversationId, message, allowRetry = false)
-                }
-                val parsed = parseJsonOrThrow(rawErr, response.code, ct, response.request.url)
-                handleHttpError(response.code, parsed)
-            }
-            if (looksLikeHtml("", ct)) {
-                if (allowRetry) {
-                    ensureBackendCookieSession(force = true)
-                    return executeChatStream(conversationId, message, allowRetry = false)
-                }
-                throw IllegalStateException("HTML response received instead of JSON")
-            }
-
-            val source = response.body?.source()
-                ?: throw IllegalStateException("Response body source is null")
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) continue
-                if (looksLikeHtml(trimmed, null)) {
-                    if (allowRetry && reply.isEmpty()) {
-                        ensureBackendCookieSession(force = true)
-                        return executeChatStream(conversationId, message, allowRetry = false)
-                    }
-                    throw IllegalStateException("Unexpected HTML in stream")
-                }
-                if (trimmed.startsWith("data:")) {
-                    val jsonStr = trimmed.removePrefix("data:").trim()
-                    if (jsonStr.isEmpty()) continue
-                    val data = try {
-                        JSONObject(jsonStr)
-                    } catch (_: Exception) {
-                        continue
-                    }
-                    when (data.optString("type")) {
-                        "meta" -> {
-                            val cid = data.optString("conversationId")
-                            if (cid.isNotBlank()) resolvedConvId = cid
-                        }
-                        "delta" -> reply.append(data.optString("text"))
-                        "error" -> throw IllegalStateException(
-                            data.optString("message").ifBlank { "Error during streaming" }
-                        )
-                    }
-                }
-            }
-        }
-        if (reply.isBlank()) {
-            throw IllegalStateException("No response received from server")
-        }
-        return resolvedConvId to reply.toString()
-    }
-
-    suspend fun validateSession(): JSONObject = getJson("/api/auth/me")
-    suspend fun getConversations(): JSONObject = getJson("/api/conversations")
-    suspend fun getMemories(): JSONObject = getJson("/api/memory")
-    suspend fun saveMemory(key: String, value: String): JSONObject =
-        postJson("/api/memory", JSONObject().put("key", key).put("value", value))
-
-    suspend fun getReminders(): JSONObject = getJson("/api/reminders")
-    suspend fun createReminder(title: String, dueDate: String, dueTime: String): JSONObject =
-        postJson("/api/reminders", JSONObject().put("title", title).put("dueDate", dueDate).put("dueTime", dueTime))
-
-    suspend fun getIntegrations(): JSONObject = getJson("/api/integrations")
-    suspend fun connectIntegration(id: String, oauthAccessToken: String? = null): JSONObject =
-        postJson("/api/integrations/connect", JSONObject().apply {
-            put("id", id)
-            if (!oauthAccessToken.isNullOrBlank()) put("oauthAccessToken", oauthAccessToken)
-        })
-
-    suspend fun analyzeImage(imageDataUrl: String, prompt: String, mode: String = "understand"): JSONObject =
-        postJson(
-            "/api/vision/analyze",
-            JSONObject()
-                .put("imageDataUrl", imageDataUrl)
-                .put("prompt", prompt)
-                .put("mode", mode)
-        )
-
-    suspend fun transcribeAudio(audioBase64: String, mimeType: String): JSONObject =
-        postJson("/api/voice/transcribe", JSONObject().put("audioBase64", audioBase64).put("mimeType", mimeType))
-
-    suspend fun synthesizeSpeech(text: String, language: String = "ur"): JSONObject =
-        postJson("/api/voice/tts", JSONObject().put("text", text).put("language", language))
-
-    suspend fun searchGoogle(query: String): JSONObject = withContext(Dispatchers.IO) {
-        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-        getJson("/api/search?q=$encoded")
-    }
-
-    suspend fun openLiveVoiceWebSocket(listener: WebSocketListener): WebSocket = withContext(Dispatchers.IO) {
-        ensureBackendCookieSession()
-        val token = securityManager.getSessionToken().orEmpty()
-        if (token.isBlank()) {
-            throw IllegalStateException("SESSION_EXPIRED (401): Login required for live call.")
-        }
-        val wsBase = baseUrl.replace("https://", "wss://").replace("http://", "ws://")
+    private suspend fun executeGetJson(path: String): JSONObject {
         val request = Request.Builder()
-            .url("$wsBase/ws/live?token=$token")
+            .url("$baseUrl$path")
+            .header("Accept", "application/json")
             .header("X-Requested-With", "com.ranai.assistant")
             .build()
-        client.newWebSocket(request, listener)
+
+        return executeAndParseJson(request)
+    }
+
+    private suspend fun ensureBackendCookieSession(force: Boolean = false) {
+        val loginToken = securityManager.getLoginToken()
+        if (loginToken.isNullOrBlank()) {
+            return
+        }
+
+        try {
+            executePostJson("/api/session/init", JSONObject().apply {
+                put("token", loginToken)
+                put("force", force)
+            })
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private suspend fun executePostJson(path: String, body: JSONObject, allowRetry: Boolean = true): JSONObject {
+        ensureBackendCookieSession()
+
+        val reqBuilder = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Accept", "application/json")
+            .header("X-Requested-With", "com.ranai.assistant")
+            .post(body.toString().toRequestBody("application/json".toMediaTypeOrNull()))
+
+        securityManager.getSessionToken()?.let { token ->
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+
+        okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful && !allowRetry && response.code == 401) {
+                return executePostJson(path, body, allowRetry = false)
+            }
+
+            val raw = response.body?.string().orEmpty()
+            val contentType = response.header("Content-Type")
+
+            if (isHtmlLike(raw, contentType) && response.request.url.toString().contains("/api/login")) {
+                throw IllegalStateException("Server returned HTML instead of JSON for login response. Please check backend configuration.")
+            }
+
+            return parseJsonOrThrow(raw, response.code, response.request.url.toString())
+        }
+    }
+
+    private fun isHtmlLike(raw: String, contentType: String?): Boolean {
+        if (!contentType.isNullOrBlank() && !contentType.contains("json", ignoreCase = true)) {
+            return true
+        }
+
+        val trimmed = raw.trim()
+        return trimmed.startsWith("<!DOCTYPE", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)
+    }
+
+    private suspend fun executeAndParseJson(request: Request): JSONObject {
+        ensureBackendCookieSession()
+
+        val token = securityManager.getSessionToken()
+        val interceptedRequest = if (!token.isNullOrBlank()) {
+            request.newBuilder()
+                .header("Authorization", "Bearer $token")
+                .build()
+        } else {
+            request
+        }
+
+        val response = okHttpClient.newCall(interceptedRequest).execute()
+        val raw = response.use { it.body?.string() }.orEmpty()
+        val contentType = response.header("Content-Type")
+
+        if (isHtmlLike(raw, contentType)) {
+            throw IllegalStateException("Received HTML instead of JSON for URL: ${interceptedRequest.url}. Please check backend configuration.\nReceived content: $raw")
+        }
+
+        return parseJsonOrThrow(raw, response.code, interceptedRequest.url.toString())
+    }
+
+    private fun parseJsonOrThrow(raw: String, httpCode: Int, url: String): JSONObject {
+        try {
+            if (raw.isBlank()) {
+                throw IllegalStateException("Server returned empty JSON string for URL: $url")
+            }
+            return JSONObject(raw)
+        } catch (e: Exception) {
+            throw IllegalStateException("Server response is not valid JSON. HTTP $httpCode, URL: $url\nResponse: $raw", e)
+        }
     }
 }
