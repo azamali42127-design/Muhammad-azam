@@ -3,7 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
-}
 
 val backendBaseUrl: String = project.findProperty("RANI_BACKEND_BASE_URL") as? String
     ?: "https://example.invalid"
@@ -20,8 +19,9 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
-    }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+buildConfigField("String", "BACKEND_URL", "\"$backendBaseUrl\"")
+    
 
     buildTypes {
         release {
