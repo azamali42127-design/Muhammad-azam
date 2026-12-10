@@ -90,5 +90,4 @@ dependencies {
 
     // Google Credential / OAuth for Gmail & Calendar (optional user sign-in)
     implementation("androidx.credentials:credentials:1.3.0")
-    implementation("com.google.android.gms:play-services-location:21.3.0")
-
+    implementation("com.google.android.gms:play-services-location:21.3.0"}
