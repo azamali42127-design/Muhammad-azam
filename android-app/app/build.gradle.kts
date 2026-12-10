@@ -1,8 +1,11 @@
+
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.devtools.ksp")
+id("com.android.application")
+id("org.jetbrains.kotlin.android")
+id("org.jetbrains.kotlin.plugin.compose")
+id("com.google.devtools.ksp")
+}
+
 
 val backendBaseUrl: String = project.findProperty("RANI_BACKEND_BASE_URL") as? String
     ?: "https://example.invalid"
