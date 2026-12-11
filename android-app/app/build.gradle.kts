@@ -1,18 +1,16 @@
-
 plugins {
-id("com.android.application")
-id("org.jetbrains.kotlin.android")
-id("org.jetbrains.kotlin.plugin.compose")
-id("com.google.devtools.ksp")
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
 }
 
-
 val backendBaseUrl: String = project.findProperty("RANI_BACKEND_BASE_URL") as? String
-    ?: "https://example.invalid"
+    ?: "https://ais-pre-pi6wjttqkmaj3jbn7imh22-960087952807.asia-northeast1.run.app"
 
 android {
     namespace = "com.ranai.assistant"
-    compileSdk = 35k
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.ranai.assistant"
@@ -22,10 +20,9 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        
+        buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
+    }
 
-    buildConfigField("String", "BACKEND_URL", "\"" + backendBaseUrl + "\"")
-}
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -58,6 +55,7 @@ android {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
+    implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
