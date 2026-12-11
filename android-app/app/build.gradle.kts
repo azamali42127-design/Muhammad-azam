@@ -22,10 +22,10 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-buildConfigField("String", "BACKEND_URL", "\"$backendBaseUrl\"")
-    
+        
 
+    buildConfigField("String", "BACKEND_URL", "\"" + backendBaseUrl + "\"")
+}
     buildTypes {
         release {
             isMinifyEnabled = true
