@@ -12,7 +12,7 @@ val backendBaseUrl: String = project.findProperty("RANI_BACKEND_BASE_URL") as? S
 
 android {
     namespace = "com.ranai.assistant"
-    compileSdk = 35
+    compileSdk = 35k
 
     defaultConfig {
         applicationId = "com.ranai.assistant"
