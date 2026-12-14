@@ -68,7 +68,7 @@
             android:grantUriPermissions="true">
             
                 
-                        <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                        <meta-data android:name="android.support.file_paths_PATHS"
             android:resource="@xml/file_paths" />
        
         </provider>
