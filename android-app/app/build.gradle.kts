@@ -81,7 +81,7 @@ dependencies {
     // WorkManager for Reminders
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
-    // CameraX & Image Loading
+    // CameraX & Image Loading 
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
