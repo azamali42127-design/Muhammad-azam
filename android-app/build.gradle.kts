@@ -14,6 +14,9 @@ android {
         minSdk = 24
         targetSdk = 34
         buildConfigField("String", "BACKEND_URL", "\"https://your.api.url\"")
+    }     
+buildFeatures {
+        buildConfig = true
     }
 }
 
