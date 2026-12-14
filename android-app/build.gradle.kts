@@ -13,6 +13,7 @@ android {
         applicationId = "com.rana.assistant"
         minSdk = 24
         targetSdk = 34
-        buildConfigField("String", "BACKEND_URL", "\"https://your.api.url/\"")
+        buildConfigField("String", "BACKEND_URL", ""https://your.api.url"")}
+
 
 
