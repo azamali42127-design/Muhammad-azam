@@ -1,9 +1,108 @@
 {
   "version": 1,
-  "contexts": {},
+  "contexts": {
+    "test_user": {
+      "userId": "test_user",
+      "activeGoal": null,
+      "activeTaskId": null,
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT"
+      ],
+      "activeEngines": [
+        "collective_memory"
+      ],
+      "connectedClients": [],
+      "lastLanguage": "en",
+      "lastTone": "professional",
+      "lastUpdatedByClient": "server",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-31T14:47:30.915Z"
+    },
+    "usr_7d97bc42d0a6d011": {
+      "userId": "usr_7d97bc42d0a6d011",
+      "activeGoal": null,
+      "activeTaskId": null,
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT"
+      ],
+      "activeEngines": [
+        "collective_memory"
+      ],
+      "connectedClients": [],
+      "lastLanguage": "en",
+      "lastTone": "professional",
+      "lastUpdatedByClient": "server",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-31T14:54:18.241Z"
+    },
+    "diag_ro_check": {
+      "userId": "diag_ro_check",
+      "activeGoal": null,
+      "activeTaskId": null,
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT"
+      ],
+      "activeEngines": [
+        "collective_memory"
+      ],
+      "connectedClients": [],
+      "lastLanguage": "en",
+      "lastTone": "professional",
+      "lastUpdatedByClient": "server",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-31T14:54:18.749Z"
+    },
+    "__diag_42_test__": {
+      "userId": "__diag_42_test__",
+      "activeGoal": null,
+      "activeTaskId": null,
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT",
+        "Research Agent"
+      ],
+      "activeEngines": [
+        "collective_memory",
+        "reasoning"
+      ],
+      "connectedClients": [],
+      "lastLanguage": "en",
+      "lastTone": "casual",
+      "lastUpdatedByClient": "web_view",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-31T14:54:59.955Z"
+    }
+  },
   "lessons": [],
   "resolvedConflicts": [],
   "lastConsolidationByUser": {},
-  "pipelineRunsCount": 3,
-  "lastPipelineAt": "2026-12-30T12:04:57.860Z"
+  "pipelineRunsCount": 5,
+  "lastPipelineAt": "2026-12-31T14:54:59.955Z"
 }

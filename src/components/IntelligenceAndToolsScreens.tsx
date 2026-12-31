@@ -40,6 +40,13 @@ import { AdvancedIntelligencePanel } from './AdvancedIntelligencePanel';
 import { CollectiveMemoryPanel } from './CollectiveMemoryPanel';
 import { CommandCentreVerifyCard } from './CommandCentreVerifyCard';
 import { VoiceRemoteControlCard } from './VoiceRemoteControlCard';
+import { FirestoreMemoryCard } from './FirestoreMemoryCard';
+import { auth } from '../firebase';
+import {
+  deleteFirestoreMemory,
+  saveFirestoreMemory,
+  updateFirestoreMemory,
+} from '../firestoreMemory';
 import {
   AgentExecutionLog,
   Conversation,
@@ -243,6 +250,16 @@ export function IntelligenceAndToolsScreens({
         serverId: res.memory.id,
         createdAt: res.memory.createdAt,
       });
+      if (auth.currentUser?.uid) {
+        void saveFirestoreMemory(auth.currentUser.uid, {
+          id: res.memory.id,
+          key: res.memory.key,
+          value: res.memory.value,
+          category: res.memory.category,
+          approved: res.memory.approved,
+          legacyUserId: res.memory.userId,
+        }).catch(() => {});
+      }
       setMemKey('');
       setMemVal('');
       setInfo('User-approved memory saved.');
@@ -269,6 +286,11 @@ export function IntelligenceAndToolsScreens({
           createdAt: res.memory.createdAt,
         });
       }
+      if (auth.currentUser?.uid) {
+        void updateFirestoreMemory(auth.currentUser.uid, res.memory.id, {
+          approved: res.memory.approved,
+        }).catch(() => {});
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update memory.');
     }
@@ -277,6 +299,9 @@ export function IntelligenceAndToolsScreens({
   const removeMemory = async (id: string) => {
     await apiFetch(`/api/memory/${id}`, { method: 'DELETE' });
     deleteLocalMemory(id);
+    if (auth.currentUser?.uid) {
+      void deleteFirestoreMemory(auth.currentUser.uid, id).catch(() => {});
+    }
     setMemories((prev) => prev.filter((m) => m.id !== id));
   };
 
@@ -626,6 +651,14 @@ export function IntelligenceAndToolsScreens({
 
         {info && <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-sm text-emerald-700 dark:text-emerald-300">{info}</div>}
         {error && <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-sm text-red-700 dark:text-red-300">{error}</div>}
+
+        <FirestoreMemoryCard
+          serverMemories={memories}
+          onMergedMemories={(merged) => {
+            setMemories(merged);
+            syncServerMemoriesToLocal(merged);
+          }}
+        />
 
         <form onSubmit={addMemory} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 grid sm:grid-cols-4 gap-3">
           <input
@@ -1060,12 +1093,12 @@ export function IntelligenceAndToolsScreens({
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               <a
-                href="/api/android/download-apk?v=2.0.6"
-                download="RANI-AI-v2.0.6.apk"
+                href="/api/android/download-apk?v=2.0.7"
+                download="RANI-AI-v2.0.7.apk"
                 className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 shadow-sm"
               >
                 <Download className="w-4 h-4" />
-                <span>Download RANI-AI-v2.0.6.apk</span>
+                <span>Download RANI-AI-v2.0.7.apk</span>
               </a>
               <PWAInstallButton />
               <a

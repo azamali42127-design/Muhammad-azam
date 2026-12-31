@@ -52,7 +52,7 @@ export async function fetchPublicConfig(): Promise<PublicAppConfig> {
     return {
       googleOAuthClientId: (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '',
       picovoiceConfigured: false,
-      appVersion: '2.0.6',
+      appVersion: '2.0.7',
     };
   }
 }

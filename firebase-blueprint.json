@@ -1,0 +1,79 @@
+{
+  "entities": {
+    "MemoryRecord": {
+      "title": "MemoryRecord",
+      "description": "User-approved permanent memory fact stored in Firestore so it survives server redeploys.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable memory document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Short label describing the remembered fact."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Remembered fact text."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 40,
+          "description": "Calendar date when the memory was saved (e.g. YYYY-MM-DD)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["profile", "preference", "project", "instruction"],
+          "description": "Memory classification bucket."
+        },
+        "approved": {
+          "type": "boolean",
+          "description": "Whether the user approved Rani using this fact."
+        },
+        "legacyUserId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional original server user ID from .data/rani_db.json migration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "key", "value", "category", "approved", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryRecord" },
+      "description": "Primary top-level owner-scoped permanent memory collection saved with date whenever the user says yaad rakho."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryRecord" },
+      "description": "Legacy nested owner-scoped permanent memory path kept for backward compatibility."
+    }
+  }
+}

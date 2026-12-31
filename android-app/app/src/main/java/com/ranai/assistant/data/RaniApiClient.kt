@@ -487,15 +487,30 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         value: String? = null,
         category: String? = null,
         approved: Boolean? = null
-    ): JSONObject = patchJson(
-        "/api/memory/${URLEncoder.encode(id, "UTF-8")}",
-        JSONObject().apply {
+    ): JSONObject {
+        val payload = JSONObject().apply {
             if (key != null) put("key", key)
             if (value != null) put("value", value)
             if (category != null) put("category", category)
             if (approved != null) put("approved", approved)
         }
-    )
+        return try {
+            patchJson("/api/memory/${URLEncoder.encode(id, "UTF-8")}", payload)
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("HTTP 404") && !key.isNullOrBlank() && !value.isNullOrBlank()) {
+                saveMemory(
+                    key = key,
+                    value = value,
+                    category = category ?: "preference",
+                    approved = approved ?: true,
+                    id = id
+                )
+            } else {
+                throw e
+            }
+        }
+    }
 
     suspend fun deleteMemory(id: String): JSONObject =
         deleteJson("/api/memory/${URLEncoder.encode(id, "UTF-8")}")
@@ -507,6 +522,23 @@ class RaniApiClient(private val securityManager: SecurityManager) {
     suspend fun getCommandCentreStatus(): JSONObject = getJson("/api/command-centre/status")
     suspend fun verifyCommandCentre(includeLiveLlm: Boolean = true): JSONObject =
         postJson("/api/command-centre/verify", JSONObject().put("includeLiveLlm", includeLiveLlm))
+
+    suspend fun postCommandCentrePulse(
+        id: String,
+        state: String,
+        message: String? = null,
+        from: String? = null,
+        to: String? = null
+    ): JSONObject = postJson(
+        "/api/command-centre/pulse",
+        JSONObject().apply {
+            put("id", id)
+            put("state", state)
+            if (!message.isNullOrBlank()) put("message", message.take(120))
+            if (!from.isNullOrBlank()) put("from", from)
+            if (!to.isNullOrBlank()) put("to", to)
+        }
+    )
 
     suspend fun getMasterMindStatus(): JSONObject = getJson("/api/mastermind/status")
     suspend fun getMasterMindDashboard(): JSONObject = getJson("/api/mastermind/dashboard")

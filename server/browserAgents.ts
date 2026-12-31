@@ -510,7 +510,7 @@ async function runHttpFallbackCheck(
   try {
     const resp = await fetch(validated.toString(), {
       method: 'GET',
-      headers: { 'User-Agent': 'RANI-AI-BrowserAgent/2.0.6' },
+      headers: { 'User-Agent': 'RANI-AI-BrowserAgent/2.0.7' },
       signal: ctrl.signal,
     });
     const elapsed = Date.now() - started;
@@ -714,7 +714,7 @@ async function runWithLocalChromium(job: BrowserAgentJob): Promise<void> {
     const storageState = job.engineId === 'skyvern' ? resolveSkyvernStorageState() : undefined;
     const context = await browser.newContext({
       viewport: { width: 1280, height: 720 },
-      userAgent: 'RANI-AI-BrowserAgent/2.0.6 (Self-Hosted Local Chromium)',
+      userAgent: 'RANI-AI-BrowserAgent/2.0.7 (Self-Hosted Local Chromium)',
       ...(storageState ? { storageState } : {}),
     });
 

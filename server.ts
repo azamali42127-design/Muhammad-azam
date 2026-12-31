@@ -197,8 +197,15 @@ import {
 } from './server/collectiveMemory.ts';
 import {
   API_SCHEMA_VERSION,
+  APP_VERSION_CODE,
+  APP_VERSION_NAME,
   getCommandCentreStatus,
+  recordEnginePulse,
+  recordInterEngineMessage,
+  recordMemoryBusEvent,
+  recordReferenceHit,
   runCommandCentreVerification,
+  type LiveEngineVisualState,
 } from './server/commandCentre.ts';
 import { containsSensitiveSecret } from './server/advancedIntelligence.ts';
 import {
@@ -974,6 +981,75 @@ async function startServer() {
         client: 'web_view',
         location: resolvedLocation,
       });
+      const relevantMemCount = collectivePacket.layers.longTerm.relevantMemories.length;
+      const specialistNeeded = Boolean(
+        hasImage ||
+        useGoogleSearch ||
+        navigationPayload ||
+        savedMemoryItem ||
+        autoUploadMatch ||
+        videoEditorMatch ||
+        videoScriptMatch ||
+        competitorMatch ||
+        socialResearchMatch,
+      );
+      recordMemoryBusEvent(
+        'read',
+        `Read ${memories.length} memories (${relevantMemCount} relevant) · ${collectivePacket.layers.conversational.detectedLanguage}`,
+      );
+      if (relevantMemCount > 0 || collectivePacket.layers.conversational.hasContextReference) {
+        recordReferenceHit(Math.max(1, relevantMemCount));
+      }
+      recordEnginePulse({
+        id: 'listening',
+        state: 'completed',
+        message: userText ? `Heard: "${userText.slice(0, 48)}"` : 'Received attachment',
+      });
+      recordEnginePulse({
+        id: 'understanding',
+        state: 'completed',
+        message: `${collectivePacket.layers.conversational.detectedLanguage} · ${collectivePacket.layers.conversational.detectedTone}`,
+      });
+      recordEnginePulse({
+        id: 'nlu',
+        state: 'completed',
+        message: `Intent mapped (${collectivePacket.layers.conversational.detectedLanguage})`,
+      });
+      recordEnginePulse({
+        id: 'context_mapper',
+        state: 'completed',
+        message: `${relevantMemCount} memory refs linked`,
+      });
+      recordInterEngineMessage(
+        'listening',
+        'understanding',
+        userText ? `"${userText.slice(0, 38)}"` : 'Media input',
+        'completed',
+      );
+      recordEnginePulse({
+        id: 'thinking',
+        state: 'running',
+        message: specialistNeeded ? 'Routing needed specialist engine' : 'Preparing direct reply',
+      });
+      recordEnginePulse({
+        id: 'dialogue_manager',
+        state: 'running',
+        message: `Turn #${conv.messages.length}`,
+      });
+      recordInterEngineMessage(
+        'understanding',
+        'thinking',
+        `Mood: ${collectivePacket.layers.conversational.detectedTone}`,
+        'running',
+      );
+      if (specialistNeeded) {
+        recordEnginePulse({ id: 'command', state: 'running', message: 'Assigning active task' });
+        recordEnginePulse({ id: 'master_mind', state: 'running', message: 'Coordinating specialists' });
+        recordEnginePulse({ id: 'action_orchestrator', state: 'running', message: 'Waking required engines' });
+        if (hasImage) recordEnginePulse({ id: 'vision', state: 'running', message: 'Inspecting image' });
+        if (useGoogleSearch) recordEnginePulse({ id: 'browser_agents', state: 'running', message: 'Live web search' });
+        recordInterEngineMessage('thinking', 'command', 'Delegating task to specialist', 'running');
+      }
       const baseInstruction = buildRaniSystemInstruction({
         user,
         language: detectedLang,
@@ -1052,6 +1128,14 @@ async function startServer() {
       });
 
       const searchQueryHint = userText || conv.messages[conv.messages.length - 1]?.content || '';
+      recordEnginePulse({ id: 'reply', state: 'running', message: 'Generating reply for Sir' });
+      recordEnginePulse({ id: 'response_generator', state: 'running', message: 'Streaming response' });
+      recordInterEngineMessage(
+        specialistNeeded ? 'command' : 'thinking',
+        'reply',
+        useGoogleSearch ? 'Synthesizing live web results' : 'Composing reply in user style',
+        'running',
+      );
       const { stream, modelUsed, fallbackSources, fallbackSearchQueries, googleSearchError } =
         await generateContentStreamWithFallback({
           contents,
@@ -1117,6 +1201,19 @@ async function startServer() {
         conv.messages.push(assistantMsg);
         conv.updatedAt = new Date().toISOString();
         saveConversation(conv);
+        recordMemoryBusEvent('write', `Saved turn #${conv.messages.length} (${detectedLang})`);
+        recordEnginePulse({ id: 'thinking', state: 'completed', message: 'Decision complete' });
+        recordEnginePulse({ id: 'dialogue_manager', state: 'completed', message: 'Continuity saved' });
+        recordEnginePulse({ id: 'reply', state: 'completed', message: `Sent via ${modelUsed}` });
+        recordEnginePulse({ id: 'response_generator', state: 'completed', message: 'Reply delivered' });
+        if (specialistNeeded) {
+          recordEnginePulse({ id: 'command', state: 'completed', message: 'Task completed' });
+          recordEnginePulse({ id: 'master_mind', state: 'completed', message: 'Done — returning to sleep' });
+          recordEnginePulse({ id: 'action_orchestrator', state: 'completed', message: 'Finished' });
+          if (hasImage) recordEnginePulse({ id: 'vision', state: 'completed', message: 'Image analyzed' });
+          if (useGoogleSearch) recordEnginePulse({ id: 'browser_agents', state: 'completed', message: `${sources.length} sources` });
+        }
+        recordInterEngineMessage('reply', 'user', fullReply.slice(0, 44), 'completed');
 
         appendAgentLog({
           id: createId('log'),
@@ -1145,6 +1242,8 @@ async function startServer() {
           'roman-ur': 'RANI AI ki taraf se koi jawab nahi aaya. Barah-e-karam Retry karein.',
           hi: 'RANI AI से कोई उत्तर प्राप्त नहीं हुआ। कृपया Retry दबाएँ।',
         };
+        recordEnginePulse({ id: 'reply', state: 'error', message: 'Empty response', error: 'EMPTY_RESPONSE' });
+        recordEnginePulse({ id: 'response_generator', state: 'error', message: 'Empty response', error: 'EMPTY_RESPONSE' });
         sendEvent({
           type: 'error',
           code: 'EMPTY_RESPONSE',
@@ -1157,6 +1256,10 @@ async function startServer() {
       console.error('[chat/stream error]', err);
       const formatted = formatLocalizedError(err, detectedLang, { searchAttempted: useGoogleSearch });
       const rawErr = err instanceof Error ? err.message : String(err);
+      recordEnginePulse({ id: 'reply', state: 'error', message: formatted.code, error: rawErr.slice(0, 120) });
+      recordEnginePulse({ id: 'response_generator', state: 'error', message: formatted.code, error: rawErr.slice(0, 120) });
+      recordEnginePulse({ id: 'error_recovery', state: 'error', message: `Caught ${formatted.code}`, error: rawErr.slice(0, 120) });
+      recordInterEngineMessage('reply', 'error_recovery', `Error: ${formatted.code}`, 'error');
       appendAgentLog({
         id: createId('log'),
         userId: user.id,
@@ -1880,15 +1983,14 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- CONSENT-BASED MEMORY SYSTEM ---
-  app.get('/api/memory', requireAuth, (req: AuthedRequest, res) => {
+  const handleListMemory = (req: AuthedRequest, res: express.Response) => {
     res.json({
       enabled: req.user!.preferences.memoryEnabled,
       memories: listMemories(req.user!.id),
     });
-  });
+  };
 
-  app.post('/api/memory', requireAuth, (req: AuthedRequest, res) => {
+  const handleSaveMemory = (req: AuthedRequest, res: express.Response) => {
     const { id, key, value, category = 'preference', approved = true } = req.body ?? {};
     const cleanKey = String(key ?? '').trim().slice(0, 120);
     const cleanValue = String(value ?? '').trim().slice(0, 600);
@@ -1919,7 +2021,48 @@ async function startServer() {
       updatedAt: now,
     });
     res.json({ ok: true, memory: item });
-  });
+  };
+
+  const handlePatchMemory = (req: AuthedRequest, res: express.Response) => {
+    const targetId = String(req.params.id ?? '').trim().slice(0, 80);
+    const existing = listMemories(req.user!.id).find((m) => m.id === targetId);
+    const bodyKey = typeof req.body?.key === 'string' ? req.body.key.trim().slice(0, 120) : '';
+    const bodyVal = typeof req.body?.value === 'string' ? req.body.value.trim().slice(0, 600) : '';
+    if (!existing && (!targetId || !bodyKey || !bodyVal)) {
+      return res.status(404).json({ code: 'NOT_FOUND', error: 'Memory record not found.' });
+    }
+    const nextKey = bodyKey || existing?.key || '';
+    const nextVal = bodyVal || existing?.value || '';
+    const secretCheck = containsSensitiveSecret(`${nextKey}: ${nextVal}`);
+    if (secretCheck.blocked) {
+      return res.status(422).json({
+        code: 'SENSITIVE_DATA_BLOCKED',
+        error: `Refused to store sensitive data in memory. ${secretCheck.reason || ''}`.trim(),
+      });
+    }
+    const validCat = new Set(['profile', 'preference', 'project', 'instruction']);
+    const rawCat = String(req.body?.category ?? existing?.category ?? 'preference');
+    const safeCat = (validCat.has(rawCat) ? rawCat : 'preference') as 'profile' | 'preference' | 'project' | 'instruction';
+    const now = new Date().toISOString();
+    const updated = upsertMemory({
+      id: existing ? existing.id : targetId,
+      userId: req.user!.id,
+      key: nextKey,
+      value: nextVal,
+      category: safeCat,
+      approved: typeof req.body?.approved === 'boolean' ? req.body.approved : (existing?.approved ?? true),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    });
+    res.json({ ok: true, memory: updated });
+  };
+
+  // --- CONSENT-BASED MEMORY SYSTEM ---
+  app.get('/api/memory', requireAuth, handleListMemory);
+  app.get('/api/memories', requireAuth, handleListMemory);
+
+  app.post('/api/memory', requireAuth, handleSaveMemory);
+  app.post('/api/memories', requireAuth, handleSaveMemory);
 
   app.post('/api/memory/sync', requireAuth, (req: AuthedRequest, res) => {
     const userId = req.user!.id;
@@ -1970,35 +2113,23 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/memory/:id', requireAuth, (req: AuthedRequest, res) => {
-    const existing = listMemories(req.user!.id).find((m) => m.id === String(req.params.id));
-    if (!existing) return res.status(404).json({ code: 'NOT_FOUND', error: 'Memory record not found.' });
-    const nextKey = typeof req.body?.key === 'string' ? req.body.key.trim().slice(0, 120) : existing.key;
-    const nextVal = typeof req.body?.value === 'string' ? req.body.value.trim().slice(0, 600) : existing.value;
-    const secretCheck = containsSensitiveSecret(`${nextKey}: ${nextVal}`);
-    if (secretCheck.blocked) {
-      return res.status(422).json({
-        code: 'SENSITIVE_DATA_BLOCKED',
-        error: `Refused to store sensitive data in memory. ${secretCheck.reason || ''}`.trim(),
-      });
-    }
-    const updated = upsertMemory({
-      ...existing,
-      key: nextKey,
-      value: nextVal,
-      category: req.body?.category ?? existing.category,
-      approved: typeof req.body?.approved === 'boolean' ? req.body.approved : existing.approved,
-      updatedAt: new Date().toISOString(),
-    });
-    res.json({ ok: true, memory: updated });
-  });
+  app.patch('/api/memory/:id', requireAuth, handlePatchMemory);
+  app.patch('/api/memories/:id', requireAuth, handlePatchMemory);
 
   app.delete('/api/memory', requireAuth, (req: AuthedRequest, res) => {
     clearUserMemories(req.user!.id);
     res.json({ ok: true });
   });
+  app.delete('/api/memories', requireAuth, (req: AuthedRequest, res) => {
+    clearUserMemories(req.user!.id);
+    res.json({ ok: true });
+  });
 
   app.delete('/api/memory/:id', requireAuth, (req: AuthedRequest, res) => {
+    deleteMemory(req.user!.id, String(req.params.id));
+    res.json({ ok: true });
+  });
+  app.delete('/api/memories/:id', requireAuth, (req: AuthedRequest, res) => {
     deleteMemory(req.user!.id, String(req.params.id));
     res.json({ ok: true });
   });
@@ -2086,6 +2217,37 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Command Centre verification failed.',
       });
     }
+  });
+
+  const ALLOWED_PULSE_STATES = new Set<LiveEngineVisualState>([
+    'sleeping',
+    'idle',
+    'running',
+    'completed',
+    'error',
+  ]);
+  const ALLOWED_PULSE_ID = /^[a-z0-9_]{2,40}$/;
+
+  app.post('/api/command-centre/pulse', requireAuth, (req: AuthedRequest, res) => {
+    const rawId = typeof req.body?.id === 'string' ? req.body.id.trim().toLowerCase() : '';
+    const rawState = typeof req.body?.state === 'string' ? req.body.state.trim().toLowerCase() : '';
+    if (!ALLOWED_PULSE_ID.test(rawId) || !ALLOWED_PULSE_STATES.has(rawState as LiveEngineVisualState)) {
+      return res.status(400).json({ error: 'Invalid engine pulse id or state.' });
+    }
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 120) : undefined;
+    const errorText = typeof req.body?.error === 'string' ? req.body.error.trim().slice(0, 160) : null;
+    recordEnginePulse({
+      id: rawId,
+      state: rawState as LiveEngineVisualState,
+      message,
+      error: errorText,
+    });
+    const from = typeof req.body?.from === 'string' ? req.body.from.trim().toLowerCase() : '';
+    const to = typeof req.body?.to === 'string' ? req.body.to.trim().toLowerCase() : '';
+    if (ALLOWED_PULSE_ID.test(from) && ALLOWED_PULSE_ID.test(to) && message) {
+      recordInterEngineMessage(from, to, message, rawState as LiveEngineVisualState);
+    }
+    return res.json({ ok: true, id: rawId, state: rawState });
   });
 
   // --- MASTER MIND 138 UNIFIED CENTRAL CONTROLLER ---
@@ -2904,7 +3066,7 @@ async function startServer() {
     res.json({
       googleOAuthClientId: (process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim() || fallbackClientId,
       picovoiceConfigured: Boolean((process.env.PICOVOICE_ACCESS_KEY || '').trim()),
-      appVersion: '2.0.6',
+      appVersion: APP_VERSION_NAME,
     });
   });
 
@@ -3825,20 +3987,21 @@ async function startServer() {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.json({
-      currentVersion: '2.0.6',
-      versionCode: 206,
-      latestVersion: '2.0.6',
+      currentVersion: APP_VERSION_NAME,
+      versionCode: APP_VERSION_CODE,
+      latestVersion: APP_VERSION_NAME,
       updateAvailable: false,
-      channel: 'Official Source & Android APK v2.0.6',
+      channel: `Official Source & Android APK v${APP_VERSION_NAME}`,
       apkAvailable: Boolean(compiledApk),
-      apkFileName: compiledApk ? 'RANI-AI-v2.0.6.apk' : null,
+      apkFileName: compiledApk ? `RANI-AI-v${APP_VERSION_NAME}.apk` : null,
       apkFolderPath: '/apk/',
       apkBuildStatus: compiledApk
-        ? 'Existing APK file found in /apk/. Note: Java/Android SDK/Gradle are not installed in this Linux container, so a fresh v2.0.6 APK must be compiled using the updated source zip (./apk/build-apk.sh or GitHub Actions).'
+        ? `Existing APK file found in /apk/. Note: Java/Android SDK/Gradle are not installed in this Linux container, so a fresh v${APP_VERSION_NAME} APK must be compiled using the updated source zip (./apk/build-apk.sh or GitHub Actions).`
         : 'No compiled .apk binary exists in /apk/. Java/Android SDK/Gradle are not installed in this Linux container.',
       releaseNotes: [
-        'v2.0.6: Added Unified Voice Remote-Control Coordinator — one voice order works across both Android APK Rani and Web-View Rani through this single server (collaborative split when both are open, full task on the open one).',
-        'v2.0.6: Raised versionCode to 206 and versionName to 2.0.6 across Gradle, server, and Home screen.',
+        `v${APP_VERSION_NAME}: Home screen is now the live Command Centre with Rani's hub, 5-core-engine team, permanent Memory Bus, real-time traveling connector dots, slide-in panel (Conversation/Tasks/Reports with Copy & Read Aloud), and always-visible bottom controls.`,
+        `v${APP_VERSION_NAME}: Raised versionCode to ${APP_VERSION_CODE} and versionName to ${APP_VERSION_NAME} across Gradle, server, and Home screen.`,
+        'v2.0.6: Added Unified Voice Remote-Control Coordinator — one voice order works across both Android APK Rani and Web-View Rani through this single server.',
         'v2.0.5: Unified single-server mode — all engines run locally inside Big Rani; Small Rani remote link turned off.',
       ],
     });
@@ -3849,14 +4012,14 @@ async function startServer() {
     if (!compiledApk) {
       return res.status(404).json({
         error:
-          'No compiled .apk binary has been uploaded to /apk/ yet (this server has no Java/Android SDK). Download /api/android/download-zip and run ./apk/build-apk.sh or .github/workflows/build-apk.yml.',
+          'No compiled .apk binary has been uploaded to /apk/ yet (this server has no Java/Android SDK). Download /api/android/download-zip and run ./apk/build-apk.sh or .github/workflows/main.yml.',
       });
     }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="RANI-AI-v2.0.6.apk"');
+    res.setHeader('Content-Disposition', `attachment; filename="RANI-AI-v${APP_VERSION_NAME}.apk"`);
     return res.sendFile(compiledApk);
   });
 

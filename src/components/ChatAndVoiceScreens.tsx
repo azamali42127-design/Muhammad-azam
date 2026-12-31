@@ -42,6 +42,8 @@ import {
   pcm16Base64ToFloat32,
 } from '../api';
 import { BrowserAgentsPanel } from './BrowserAgentsPanel';
+import { auth } from '../firebase';
+import { saveFirestoreMemory } from '../firestoreMemory';
 import {
   addLocalMemory,
   extractMemoryFactFromMessage,
@@ -449,9 +451,12 @@ export function ChatScreen({
       setAttachments([]);
     }
 
+    let pendingLocalDetectedFact: { fact: string; key: string; value: string } | null = null;
+    let serverSavedMemory = false;
     if (!opts?.regenerateFromMessageId && textToSend && user.preferences.memoryEnabled) {
       const detectedFact = extractMemoryFactFromMessage(textToSend, conversation?.messages);
       if (detectedFact) {
+        pendingLocalDetectedFact = detectedFact;
         addLocalMemory(detectedFact.fact, {
           key: detectedFact.key,
           value: detectedFact.value,
@@ -559,6 +564,7 @@ export function ChatScreen({
           if (json.type === 'meta' && json.agent) {
             setActiveAgent(json.agent);
           } else if (json.type === 'memorySaved' && json.memory) {
+            serverSavedMemory = true;
             addLocalMemory(json.memory.value, {
               key: json.memory.key,
               value: json.memory.value,
@@ -566,6 +572,17 @@ export function ChatScreen({
               serverId: json.memory.id,
               createdAt: json.memory.createdAt,
             });
+            if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
+              void saveFirestoreMemory(auth.currentUser.uid, {
+                id: json.memory.id,
+                key: json.memory.key,
+                value: json.memory.value,
+                date: (json.memory.createdAt || new Date().toISOString()).slice(0, 10),
+                category: json.memory.category,
+                approved: json.memory.approved ?? true,
+                legacyUserId: json.memory.userId,
+              }).catch(() => {});
+            }
             setMemoryNotice(`Saved to memories: "${json.memory.value}"`);
           } else if (json.type === 'navigation' && json.navigation) {
             triggerMapsNavigation(json.navigation.mapsUrl);
@@ -573,6 +590,17 @@ export function ChatScreen({
             receivedStreamText += json.text;
             setStreamingText((prev) => prev + json.text);
           } else if (json.type === 'done' && json.conversation) {
+            if (!serverSavedMemory && pendingLocalDetectedFact && auth.currentUser?.uid && auth.currentUser.emailVerified) {
+              serverSavedMemory = true;
+              void saveFirestoreMemory(auth.currentUser.uid, {
+                id: `mem_local_${Date.now()}`,
+                key: pendingLocalDetectedFact.key,
+                value: pendingLocalDetectedFact.value,
+                date: new Date().toISOString().slice(0, 10),
+                category: 'instruction',
+                approved: true,
+              }).catch(() => {});
+            }
             finalConv = json.conversation;
             finalMessage = json.message ?? null;
           } else if (json.type === 'error') {
@@ -731,6 +759,17 @@ export function ChatScreen({
           serverId: res.memorySaved.id,
           createdAt: res.memorySaved.createdAt,
         });
+        if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
+          void saveFirestoreMemory(auth.currentUser.uid, {
+            id: res.memorySaved.id,
+            key: res.memorySaved.key,
+            value: res.memorySaved.value,
+            date: (res.memorySaved.createdAt || new Date().toISOString()).slice(0, 10),
+            category: res.memorySaved.category,
+            approved: res.memorySaved.approved ?? true,
+            legacyUserId: res.memorySaved.userId,
+          }).catch(() => {});
+        }
         setMemoryNotice(`Saved to memories: "${res.memorySaved.value}"`);
       } else if (res.transcript && user.preferences.memoryEnabled) {
         const detectedFact = extractMemoryFactFromMessage(res.transcript, conversation?.messages);
@@ -740,6 +779,16 @@ export function ChatScreen({
             value: detectedFact.value,
             category: 'instruction',
           });
+          if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
+            void saveFirestoreMemory(auth.currentUser.uid, {
+              id: `mem_voice_${Date.now()}`,
+              key: detectedFact.key,
+              value: detectedFact.value,
+              date: new Date().toISOString().slice(0, 10),
+              category: 'instruction',
+              approved: true,
+            }).catch(() => {});
+          }
           setMemoryNotice(`Saved to memories: "${detectedFact.fact}"`);
         }
       }
@@ -2525,6 +2574,17 @@ export function LiveVoiceScreen({
           serverId: msg.memory.id,
           createdAt: msg.memory.createdAt,
         });
+        if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
+          void saveFirestoreMemory(auth.currentUser.uid, {
+            id: msg.memory.id,
+            key: msg.memory.key,
+            value: msg.memory.value,
+            date: (msg.memory.createdAt || new Date().toISOString()).slice(0, 10),
+            category: msg.memory.category,
+            approved: msg.memory.approved ?? true,
+            legacyUserId: msg.memory.userId,
+          }).catch(() => {});
+        }
       } else if (msg.type === 'reconnecting') {
         if (!userEndedRef.current) {
           setStatus('reconnecting');

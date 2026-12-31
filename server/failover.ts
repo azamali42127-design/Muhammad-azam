@@ -407,7 +407,7 @@ export function getSelfHealthPayload() {
     ok: !simulatedPrimaryDown && !quotaExhausted,
     status: primaryStatus,
     service: 'badi-rani-backend',
-    version: '2.0.6',
+    version: '2.0.7',
     serverRole: 'primary' as const,
     singleServerMode: true,
     timestamp: new Date().toISOString(),

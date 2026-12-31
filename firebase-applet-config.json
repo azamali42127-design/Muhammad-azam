@@ -3,6 +3,7 @@
   "appId": "1:954627941479:web:84d2275404cd4c502720c2",
   "apiKey": "AIzaSyAd2yeT9fdfyjwto4j8EfWAHBCitevtLjI",
   "authDomain": "secret-quest-jv85f.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-raniai-c904ec76-e30a-4c03-980d-df954ee71654",
   "storageBucket": "secret-quest-jv85f.firebasestorage.app",
   "messagingSenderId": "954627941479",
   "measurementId": "",

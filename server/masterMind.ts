@@ -788,7 +788,8 @@ export function detectExplicitMemoryFact(
   const patterns: RegExp[] = [
     /^(?:please\s+)?(?:remember\s+(?:this|that)|save\s+(?:this|that)|save\s+(?:a\s+)?memory|remember\s+my\s+fact)\s*(?:that|:|-|,)?\s*(.*)$/i,
     /(?:please\s+)?(?:remember\s+this|save\s+this)\s*(?::|-|,)?\s*(.+)$/i,
-    /^(?:ise\s+)?(?:yaad\s+rakh(?:na|o|iye|lein)|save\s+kar(?:o|ein|na)|hamesha\s+yaad\s+rakh(?:na|o))\s*(?::|-|,|ke|ki)?\s*(.*)$/i,
+    /^(?:rani[\s,]+)?(?:ise\s+|yeh\s+|ye\s+)?(?:yaad\s+rakh(?:na|o|iye|lein)|save\s+kar(?:o|ein|na)|hamesha\s+yaad\s+rakh(?:na|o))\s*(?::|-|,|ke|ki)?\s*(.*)$/i,
+    /^(.+?)[,\s]+(?:ise\s+|yeh\s+|ye\s+)?yaad\s+rakh(?:na|o|iye|lein)$/i,
     /^(?:इसे\s+|यह\s+)?(?:याद\s+रख(?:ना|ो|िए)|सेव\s+कर(?:ो|ें|ना))\s*(?::|-|,|कि)?\s*(.*)$/,
     /^(?:اسے\s+|یہ\s+)?(?:یاد\s+رکھ(?:نا|و|یں)|محفوظ\s+کر(?:و|یں))\s*(?::|-|,|کہ)?\s*(.*)$/,
   ];

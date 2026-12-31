@@ -1742,6 +1742,27 @@
         "voiceName": "Kore",
         "autoSpeakResponses": false
       }
+    },
+    {
+      "id": "gst_df963eaca24ec2f7",
+      "name": "Guest",
+      "email": "gst_df963eaca24ec2f7@guest.local",
+      "passwordHash": "",
+      "isGuest": true,
+      "createdAt": "2026-12-31T15:13:46.783Z",
+      "lastLoginAt": "2026-12-31T15:13:46.783Z",
+      "loginCount": 1,
+      "preferences": {
+        "language": "auto",
+        "uiLanguage": "en",
+        "personality": "Warm",
+        "theme": "dark",
+        "memoryEnabled": true,
+        "voiceSpeed": 1,
+        "voiceVolume": 1,
+        "voiceName": "Kore",
+        "autoSpeakResponses": false
+      }
     }
   ],
   "sessions": [
@@ -2332,6 +2353,13 @@
       "createdAt": "2026-12-29T15:24:01.552Z",
       "expiresAt": "2027-01-28T15:24:01.552Z",
       "deviceLabel": "RANI Web & Mobile Client"
+    },
+    {
+      "token": "cbd540d6b5302a854ca720a128f1b96cfc054dd93b5884f7",
+      "userId": "gst_df963eaca24ec2f7",
+      "createdAt": "2026-12-31T15:13:46.784Z",
+      "expiresAt": "2027-01-30T15:13:46.784Z",
+      "deviceLabel": "Guest Session"
     }
   ],
   "conversations": [
@@ -11440,6 +11468,114 @@
         "note": "Requires Google Drive OAuth or Firebase Storage configuration for cross-device file sync.",
         "updatedAt": "2026-12-25T19:09:22.621Z"
       }
+    ],
+    "__diag_42_test__": [
+      {
+        "id": "gmail",
+        "name": "Gmail",
+        "connected": false,
+        "note": "Requires Google OAuth 2.0 Client ID and user authorization with gmail.readonly / gmail.compose scopes.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      },
+      {
+        "id": "calendar",
+        "name": "Google Calendar",
+        "connected": false,
+        "note": "Requires Google OAuth 2.0 calendar.events scope to read or schedule calendar events.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      },
+      {
+        "id": "weather",
+        "name": "Weather Service (Open-Meteo)",
+        "connected": true,
+        "accountLabel": "Live Open-Meteo Forecast API",
+        "note": "Active using Open-Meteo public forecast endpoints when location or city is provided.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      },
+      {
+        "id": "maps",
+        "name": "Maps & Nearby Places",
+        "connected": true,
+        "accountLabel": "OpenStreetMap / Geo Deep Links",
+        "note": "Uses browser geolocation (with permission) and opens external map routes cleanly.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      },
+      {
+        "id": "whatsapp",
+        "name": "WhatsApp Share Bridge",
+        "connected": true,
+        "accountLabel": "Android Share Intent / Official URL Bridge",
+        "note": "Prepares messages for user-confirmed sharing via Android Intent or wa.me link. Never sends silently.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      },
+      {
+        "id": "notifications",
+        "name": "System Notifications",
+        "connected": false,
+        "note": "Controlled by browser/Android runtime notification permission.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      },
+      {
+        "id": "cloud_storage",
+        "name": "Cloud Storage Sync",
+        "connected": false,
+        "note": "Requires Google Drive OAuth or Firebase Storage configuration for cross-device file sync.",
+        "updatedAt": "2026-12-31T14:56:05.346Z"
+      }
+    ],
+    "gst_df963eaca24ec2f7": [
+      {
+        "id": "gmail",
+        "name": "Gmail",
+        "connected": false,
+        "note": "Requires Google OAuth 2.0 Client ID and user authorization with gmail.readonly / gmail.compose scopes.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      },
+      {
+        "id": "calendar",
+        "name": "Google Calendar",
+        "connected": false,
+        "note": "Requires Google OAuth 2.0 calendar.events scope to read or schedule calendar events.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      },
+      {
+        "id": "weather",
+        "name": "Weather Service (Open-Meteo)",
+        "connected": true,
+        "accountLabel": "Live Open-Meteo Forecast API",
+        "note": "Active using Open-Meteo public forecast endpoints when location or city is provided.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      },
+      {
+        "id": "maps",
+        "name": "Maps & Nearby Places",
+        "connected": true,
+        "accountLabel": "OpenStreetMap / Geo Deep Links",
+        "note": "Uses browser geolocation (with permission) and opens external map routes cleanly.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      },
+      {
+        "id": "whatsapp",
+        "name": "WhatsApp Share Bridge",
+        "connected": true,
+        "accountLabel": "Android Share Intent / Official URL Bridge",
+        "note": "Prepares messages for user-confirmed sharing via Android Intent or wa.me link. Never sends silently.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      },
+      {
+        "id": "notifications",
+        "name": "System Notifications",
+        "connected": false,
+        "note": "Controlled by browser/Android runtime notification permission.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      },
+      {
+        "id": "cloud_storage",
+        "name": "Cloud Storage Sync",
+        "connected": false,
+        "note": "Requires Google Drive OAuth or Firebase Storage configuration for cross-device file sync.",
+        "updatedAt": "2026-12-31T15:13:46.784Z"
+      }
     ]
   },
   "websiteMonitors": [],
@@ -11581,6 +11717,63 @@
     }
   ],
   "dailyReports": [
+    {
+      "id": "__diag_42_test___2026-12-31",
+      "userId": "__diag_42_test__",
+      "date": "2026-12-31",
+      "storageBackend": "server_local_json",
+      "incidentsCount": 0,
+      "criticalIncidentsCount": 0,
+      "autoActionsCount": 6,
+      "approvalsHeldCount": 0,
+      "browserTasksCount": 6,
+      "entries": [
+        {
+          "id": "dre_49da1a25031c3e51",
+          "time": "2026-12-31T14:58:28.108Z",
+          "category": "browser_task",
+          "summary": "Browser Use (done): Read the page title only.",
+          "actionTaken": "Status: done. Ran via local_browser_use and closed browser."
+        },
+        {
+          "id": "dre_031fba594a03b4d6",
+          "time": "2026-12-31T14:58:26.034Z",
+          "category": "browser_task",
+          "summary": "Browser Use (done): Read the page title only.",
+          "actionTaken": "Status: done. Ran via local_browser_use and closed browser."
+        },
+        {
+          "id": "dre_45a135cc7b77c21c",
+          "time": "2026-12-31T14:58:23.783Z",
+          "category": "browser_task",
+          "summary": "Browser Use (done): Read the page title only.",
+          "actionTaken": "Status: done. Ran via local_browser_use and closed browser."
+        },
+        {
+          "id": "dre_b4be3bb9b9d976cd",
+          "time": "2026-12-31T14:57:54.466Z",
+          "category": "browser_task",
+          "summary": "Browser Use (done): Read the page title only.",
+          "actionTaken": "Status: done. Ran via local_browser_use and closed browser."
+        },
+        {
+          "id": "dre_c70f14f3208af06a",
+          "time": "2026-12-31T14:57:52.690Z",
+          "category": "browser_task",
+          "summary": "Browser Use (done): Read the page title only.",
+          "actionTaken": "Status: done. Ran via local_browser_use and closed browser."
+        },
+        {
+          "id": "dre_d037280954c2e924",
+          "time": "2026-12-31T14:57:50.726Z",
+          "category": "browser_task",
+          "summary": "Browser Use (done): Read the page title only.",
+          "actionTaken": "Status: done. Ran via local_browser_use and closed browser."
+        }
+      ],
+      "spokenSummary": "Sir, here is your daily report for 2026-12-31. All systems ran smoothly with zero critical incidents today. I completed 6 automatic actions, ran 6 browser tasks, and held 0 big actions for your approval. Latest event: Browser Use (done): Read the page title only.. I already did: Status: done. Ran via local_browser_use and closed browser..",
+      "updatedAt": "2026-12-31T14:58:28.108Z"
+    },
     {
       "id": "usr_7d97bc42d0a6d011_2026-12-30",
       "userId": "usr_7d97bc42d0a6d011",

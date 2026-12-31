@@ -31,6 +31,152 @@ import { generateContentWithFallback, hasGeminiKey } from './masterMind.ts';
 import { getOnlineClients, getVoiceRemoteState, recordClientHeartbeat } from './voiceRemoteControl.ts';
 
 export const API_SCHEMA_VERSION = '2.1.0';
+export const APP_VERSION_NAME = '2.0.7';
+export const APP_VERSION_CODE = 207;
+
+export type LiveEngineVisualState = 'sleeping' | 'idle' | 'running' | 'completed' | 'error';
+export type CoreTeamEngineId = 'listening' | 'understanding' | 'thinking' | 'command' | 'reply';
+
+export interface InterEngineMessage {
+  id: string;
+  from: string;
+  to: string;
+  summary: string;
+  state: LiveEngineVisualState;
+  timestamp: string;
+}
+
+export interface EngineBoxStatus {
+  id: string;
+  name: string;
+  group: 'top' | 'core' | 'specialist' | 'system';
+  iconKey: string;
+  state: LiveEngineVisualState;
+  alwaysOn: boolean;
+  lastMessage: string | null;
+  updatedAt: string | null;
+  error: string | null;
+}
+
+export interface CoreTeamEngineStatus {
+  id: CoreTeamEngineId;
+  name: string;
+  subtitle: string;
+  roleLabel: string;
+  state: LiveEngineVisualState;
+  lastMessage: string | null;
+  updatedAt: string | null;
+}
+
+interface PulseRecord {
+  state: LiveEngineVisualState;
+  message: string | null;
+  error: string | null;
+  updatedAt: string;
+  expiresAtMs: number | null;
+}
+
+const LIVE_PULSES = new Map<string, PulseRecord>();
+const ENGINE_MESSAGES: InterEngineMessage[] = [];
+const MAX_ENGINE_MESSAGES = 18;
+let memoryBusEvent: {
+  status: LiveEngineVisualState;
+  lastOp: 'read' | 'write' | 'ready';
+  detail: string;
+  updatedAt: string | null;
+  expiresAtMs: number | null;
+} = {
+  status: 'idle',
+  lastOp: 'ready',
+  detail: 'Permanent memory ready — read before work, saved after.',
+  updatedAt: null,
+  expiresAtMs: null,
+};
+
+let totalContextOps = 0;
+let totalReferenceHits = 0;
+let totalSessionRuns = 0;
+
+export function recordEnginePulse(params: {
+  id: string;
+  state: LiveEngineVisualState;
+  message?: string;
+  error?: string | null;
+  holdMs?: number;
+}): void {
+  const nowMs = Date.now();
+  const hold =
+    params.state === 'completed'
+      ? (params.holdMs ?? 3800)
+      : params.state === 'running'
+        ? (params.holdMs ?? 25000)
+        : params.state === 'error'
+          ? (params.holdMs ?? 12000)
+          : null;
+  LIVE_PULSES.set(params.id, {
+    state: params.state,
+    message: params.message ? params.message.slice(0, 120) : null,
+    error: params.error ?? null,
+    updatedAt: new Date(nowMs).toISOString(),
+    expiresAtMs: hold ? nowMs + hold : null,
+  });
+  if (params.state === 'running') {
+    if (params.id === 'context_mapper' || params.id === 'understanding') totalContextOps += 1;
+    if (params.id === 'command' || params.id === 'action_orchestrator') totalSessionRuns += 1;
+  }
+}
+
+export function recordInterEngineMessage(
+  from: string,
+  to: string,
+  summary: string,
+  state: LiveEngineVisualState = 'running',
+): void {
+  const cleanSummary = summary.replace(/\s+/g, ' ').trim().slice(0, 100);
+  if (!cleanSummary) return;
+  ENGINE_MESSAGES.unshift({
+    id: createId('emsg'),
+    from,
+    to,
+    summary: cleanSummary,
+    state,
+    timestamp: new Date().toISOString(),
+  });
+  if (ENGINE_MESSAGES.length > MAX_ENGINE_MESSAGES) {
+    ENGINE_MESSAGES.length = MAX_ENGINE_MESSAGES;
+  }
+}
+
+export function recordMemoryBusEvent(op: 'read' | 'write', detail: string): void {
+  const nowMs = Date.now();
+  memoryBusEvent = {
+    status: op === 'read' ? 'running' : 'completed',
+    lastOp: op,
+    detail: detail.slice(0, 110),
+    updatedAt: new Date(nowMs).toISOString(),
+    expiresAtMs: nowMs + 4200,
+  };
+  recordEnginePulse({
+    id: 'memory',
+    state: op === 'read' ? 'running' : 'completed',
+    message: detail,
+    holdMs: 4200,
+  });
+}
+
+export function recordReferenceHit(count = 1): void {
+  if (count > 0) totalReferenceHits += count;
+}
+
+function resolvePulseState(id: string, fallback: LiveEngineVisualState): PulseRecord | { state: LiveEngineVisualState; message: string | null; error: string | null; updatedAt: string | null } {
+  const rec = LIVE_PULSES.get(id);
+  if (!rec) return { state: fallback, message: null, error: null, updatedAt: null };
+  if (rec.expiresAtMs && Date.now() > rec.expiresAtMs) {
+    LIVE_PULSES.delete(id);
+    return { state: fallback, message: rec.message, error: null, updatedAt: rec.updatedAt };
+  }
+  return rec;
+}
 
 export interface VerificationTestResult {
   id: string;
@@ -81,6 +227,42 @@ export interface CommandCentreStatus {
     staleSwept: number;
     failedRecent: number;
   };
+  version: string;
+  versionCode: number;
+  memoryStatusLine: string;
+  liveStats: {
+    longTermMemory: number;
+    turns: number;
+    context: number;
+    references: number;
+    runs: number;
+  };
+  fiveCoreTeam: CoreTeamEngineStatus[];
+  memoryBus: {
+    status: LiveEngineVisualState;
+    lastOp: 'read' | 'write' | 'ready';
+    detail: string;
+    updatedAt: string | null;
+  };
+  engineMessages: InterEngineMessage[];
+  engines: EngineBoxStatus[];
+  recentTasks: Array<{
+    taskId: string;
+    title: string;
+    assignedAgent: string;
+    selectedEngine: string;
+    status: 'done' | 'failed' | 'still working';
+    result?: string;
+    error?: string;
+    updatedAt: string;
+  }>;
+  latestReports: Array<{
+    id: string;
+    title: string;
+    summary: string;
+    status: 'done' | 'failed' | 'still working';
+    timestamp: string;
+  }>;
 }
 
 export function getCommandCentreStatus(userId: string): CommandCentreStatus {
@@ -95,12 +277,16 @@ export function getCommandCentreStatus(userId: string): CommandCentreStatus {
   let memError: string | null = null;
   let totalMemories = 0;
   let totalConversations = 0;
+  let totalTurns = 0;
   let unresolvedConflicts = 0;
   let collectiveRunsCount = 0;
+  let recentConvs: ReturnType<typeof listConversations> = [];
 
   try {
     totalMemories = listMemories(userId).length;
-    totalConversations = listConversations(userId).length;
+    recentConvs = listConversations(userId);
+    totalConversations = recentConvs.length;
+    totalTurns = recentConvs.reduce((acc, c) => acc + (Array.isArray(c.messages) ? c.messages.length : 0), 0);
     const diag = getCollectiveMemoryDiagnostics(userId);
     unresolvedConflicts = diag.conflicts.length;
     collectiveRunsCount = diag.pipeline.runsCount;
@@ -153,9 +339,242 @@ export function getCommandCentreStatus(userId: string): CommandCentreStatus {
     },
   ];
 
+  // Live Memory Bus status (auto-settles back to idle after brief completed pulse)
+  if (memoryBusEvent.expiresAtMs && Date.now() > memoryBusEvent.expiresAtMs) {
+    memoryBusEvent = {
+      ...memoryBusEvent,
+      status: memReady ? 'idle' : 'error',
+      expiresAtMs: null,
+    };
+  }
+
+  const fiveCoreTeam: CoreTeamEngineStatus[] = [
+    {
+      id: 'listening',
+      name: 'Listening Engine',
+      subtitle: 'Live speech & text input',
+      roleLabel: 'Heard',
+      ...(() => {
+        const p = resolvePulseState('listening', 'sleeping');
+        return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
+      })(),
+    },
+    {
+      id: 'understanding',
+      name: 'Understanding Engine',
+      subtitle: 'NLU & Context Mapper',
+      roleLabel: 'Understood',
+      ...(() => {
+        const p = resolvePulseState('understanding', 'sleeping');
+        return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
+      })(),
+    },
+    {
+      id: 'thinking',
+      name: 'Thinking Engine',
+      subtitle: 'Reasoning & Dialogue Manager',
+      roleLabel: 'Decided',
+      ...(() => {
+        const p = resolvePulseState('thinking', 'sleeping');
+        return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
+      })(),
+    },
+    {
+      id: 'command',
+      name: 'Command Engine',
+      subtitle: 'Master Mind & Action Orchestrator',
+      roleLabel: 'Working',
+      ...(() => {
+        const p = resolvePulseState('command', 'sleeping');
+        return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
+      })(),
+    },
+    {
+      id: 'reply',
+      name: 'Reply Engine',
+      subtitle: 'Response Generator & Voice',
+      roleLabel: 'Replying',
+      ...(() => {
+        const p = resolvePulseState('reply', geminiConfigured ? 'sleeping' : 'error');
+        return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
+      })(),
+    },
+  ];
+
+  // Full engine boxes: Top row + Specialist core + ALL remaining registered engines in Big Rani
+  const registry = getUnifiedEngineRegistry(userId);
+  const regMap = new Map(registry.engines.map((e) => [e.id, e]));
+
+  const makeBox = (
+    id: string,
+    name: string,
+    group: EngineBoxStatus['group'],
+    iconKey: string,
+    alwaysOn: boolean,
+    fallbackState: LiveEngineVisualState = 'sleeping',
+    fallbackError: string | null = null,
+  ): EngineBoxStatus => {
+    const pulse = resolvePulseState(id, alwaysOn ? 'idle' : fallbackState);
+    const regEntry = regMap.get(id);
+    const effectiveState: LiveEngineVisualState =
+      pulse.state !== (alwaysOn ? 'idle' : 'sleeping')
+        ? pulse.state
+        : regEntry?.state === 'active'
+          ? alwaysOn
+            ? 'idle'
+            : 'running'
+          : regEntry?.lastStatus === 'failed'
+            ? 'error'
+            : fallbackState;
+    return {
+      id,
+      name,
+      group,
+      iconKey,
+      state: effectiveState,
+      alwaysOn,
+      lastMessage: pulse.message,
+      updatedAt: pulse.updatedAt ?? regEntry?.lastCheckedAt ?? null,
+      error: pulse.error ?? regEntry?.lastError ?? fallbackError,
+    };
+  };
+
+  const featuredEngines: EngineBoxStatus[] = [
+    // Top row (directly under live chips, flanking/above Rani)
+    makeBox('nlu', 'NLU Engine', 'top', 'brain', false),
+    makeBox('context_mapper', 'Context Mapper', 'top', 'network', false, memReady ? 'sleeping' : 'error', memError),
+    makeBox('dialogue_manager', 'Dialogue Manager', 'top', 'messages', false, memReady ? 'sleeping' : 'error', memError),
+    // Further specialist rows
+    makeBox('response_generator', 'Response Generator', 'core', 'sparkles', false, geminiConfigured ? 'sleeping' : 'error', geminiConfigured ? null : 'GEMINI_API_KEY missing'),
+    makeBox('action_orchestrator', 'Action Orchestrator', 'core', 'workflow', false),
+    makeBox('master_mind', 'Master Mind', 'core', 'cpu', true, 'idle'),
+    makeBox('memory', 'Memory', 'core', 'database', false, memReady ? 'sleeping' : 'error', memError),
+    makeBox('security', 'Security', 'specialist', 'shield', true, 'idle'),
+    makeBox('voice', 'Voice', 'specialist', 'mic', false, geminiConfigured ? 'sleeping' : 'error'),
+    makeBox('vision', 'Vision', 'specialist', 'camera', false),
+    makeBox('screen_agent', 'Screen Agent', 'specialist', 'monitor', false),
+    makeBox('browser_agents', 'Browser Agents', 'specialist', 'globe', false),
+    makeBox('code_agent', 'Code Agent', 'specialist', 'code', false),
+    makeBox('auto_builder', 'Auto Builder', 'specialist', 'wrench', false),
+    makeBox('error_recovery', 'Recovery', 'specialist', 'refresh', false),
+  ];
+
+  const featuredIds = new Set(featuredEngines.map((e) => e.id));
+  const aliasSkip = new Set(['browser_use', 'playwright', 'skyvern', 'language', 'reasoning', 'conversation', 'tools', 'tasks']);
+  const extraRegistryEngines: EngineBoxStatus[] = registry.engines
+    .filter((e) => !featuredIds.has(e.id) && !aliasSkip.has(e.id))
+    .map((e) => {
+      const iconKey =
+        e.kind === 'agent'
+          ? 'bot'
+          : e.kind === 'monitor'
+            ? 'radar'
+            : e.kind === 'integration'
+              ? 'plug'
+              : 'layers';
+      return makeBox(
+        e.id,
+        e.name.replace(/\s*\(Wake-on-Need.*?\)/i, '').replace(/\s*\(Disabled.*?\)/i, '').replace(/\s*\(Local Store\)/i, ''),
+        'system',
+        iconKey,
+        e.alwaysOn,
+        e.alwaysOn ? 'idle' : 'sleeping',
+        e.lastError,
+      );
+    });
+
+  // Also include Browser Use / Playwright / Skyvern cleanly under specialist/system so every single engine is represented
+  for (const bId of ['browser_use', 'playwright', 'skyvern']) {
+    const regB = regMap.get(bId);
+    if (regB) {
+      extraRegistryEngines.push(
+        makeBox(regB.id, regB.name.replace(/\s*\(Wake-on-Need.*?\)/i, ''), 'system', 'globe', false, 'sleeping', regB.lastError),
+      );
+    }
+  }
+
+  const allEngines = [...featuredEngines, ...extraRegistryEngines];
+
+  const memoryStatusLine = memReady
+    ? `Permanent memory active · ${totalMemories} saved facts · ${totalConversations} threads`
+    : `Memory error: ${memError || 'Unable to read permanent store'}`;
+
+  const recentTasks = tasks.slice(0, 12).map((t) => ({
+    taskId: t.taskId,
+    title: t.title,
+    assignedAgent: t.assignedAgent,
+    selectedEngine: t.selectedEngine,
+    status: t.status,
+    result: t.result ?? undefined,
+    error: t.error ?? undefined,
+    updatedAt: t.completedAt ?? t.startedAt,
+  }));
+
+  const latestReports: CommandCentreStatus['latestReports'] = [
+    {
+      id: 'rpt_connection',
+      title: 'Big Rani Server Health',
+      summary:
+        bigStatus === 'connected'
+          ? `Online · ${failover.primary.ram.effectiveFreeMb} MB RAM free · uptime ${failover.primary.uptimeSeconds}s · v${APP_VERSION_NAME} (${APP_VERSION_CODE}).`
+          : `Status: ${bigStatus} · ${memError || failover.primary.status}.`,
+      status: bigStatus === 'connected' ? 'done' : 'failed',
+      timestamp: checkedAt,
+    },
+    {
+      id: 'rpt_memory',
+      title: 'Collective Memory Status',
+      summary: memReady
+        ? `${totalMemories} long-term memories, ${totalTurns} turns, ${unresolvedConflicts} conflict(s), ${collectiveRunsCount} collective runs.`
+        : memError || 'Memory unavailable.',
+      status: memReady ? 'done' : 'failed',
+      timestamp: memoryBusEvent.updatedAt ?? checkedAt,
+    },
+    {
+      id: 'rpt_engines',
+      title: 'Master Mind Engine Registry',
+      summary: `${allEngines.length} engine boxes connected locally · ${allEngines.filter((e) => e.state === 'running').length} running · ${allEngines.filter((e) => e.state === 'error').length} error(s).`,
+      status: allEngines.some((e) => e.state === 'error') ? 'failed' : 'done',
+      timestamp: checkedAt,
+    },
+    ...tasks.slice(0, 3).map((t) => ({
+      id: `rpt_${t.taskId}`,
+      title: t.title,
+      summary: t.error || t.result || `Assigned to ${t.assignedAgent} (${t.status}).`,
+      status: t.status,
+      timestamp: t.completedAt ?? t.startedAt,
+    })),
+  ];
+
+  const activeMessageCutoff = Date.now() - 45_000;
+  const freshMessages = ENGINE_MESSAGES.filter(
+    (m) => new Date(m.timestamp).getTime() >= activeMessageCutoff,
+  ).slice(0, 10);
+
   return {
     checkedAt,
     schemaVersion: API_SCHEMA_VERSION,
+    version: APP_VERSION_NAME,
+    versionCode: APP_VERSION_CODE,
+    memoryStatusLine,
+    liveStats: {
+      longTermMemory: totalMemories,
+      turns: totalTurns,
+      context: Math.max(totalContextOps, totalConversations),
+      references: Math.max(totalReferenceHits, unresolvedConflicts),
+      runs: Math.max(collectiveRunsCount, totalSessionRuns + tasks.length),
+    },
+    fiveCoreTeam,
+    memoryBus: {
+      status: memReady ? memoryBusEvent.status : 'error',
+      lastOp: memoryBusEvent.lastOp,
+      detail: memReady ? memoryBusEvent.detail : memError || 'Memory store unreachable',
+      updatedAt: memoryBusEvent.updatedAt,
+    },
+    engineMessages: freshMessages,
+    engines: allEngines,
+    recentTasks,
+    latestReports,
     bigRaniConnection: {
       status: bigStatus,
       singleServerMode: true,

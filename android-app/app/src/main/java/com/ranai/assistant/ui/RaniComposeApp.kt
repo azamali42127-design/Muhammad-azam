@@ -13,17 +13,33 @@ import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -63,12 +79,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -551,40 +584,589 @@ fun RaniComposeApp() {
                 }
 
                 composable("home") {
-                    val tiles = remember {
-                        listOf(
-                            "AI Chat" to "chat",
-                            "Live Voice Call" to "live_voice",
-                            "Master Mind & Agents" to "master_mind",
-                            "Reminders & Tasks" to "reminders",
-                            "Mobile Connection & Permissions" to "mobile_connect",
-                            "Settings & Language" to "settings"
-                        )
+                    val clipboard = LocalClipboardManager.current
+                    var ccJson by remember { mutableStateOf<JSONObject?>(null) }
+                    var ccError by remember { mutableStateOf<String?>(null) }
+                    var showFeedPanel by remember { mutableStateOf(false) }
+                    var feedTab by remember { mutableStateOf("chat") }
+                    var quickDraft by remember { mutableStateOf("") }
+                    var quickSending by remember { mutableStateOf(false) }
+
+                    val pulseTransition = rememberInfiniteTransition(label = "ccPulse")
+                    val travelProgress by pulseTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "ccDot"
+                    )
+
+                    fun stateColor(state: String): Color = when (state.lowercase()) {
+                        "running" -> Color(0xFF0EA5E9)
+                        "completed" -> Color(0xFF10B981)
+                        "error" -> Color(0xFFF43F5E)
+                        else -> Color(0xFF64748B)
                     }
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text("Welcome to RANI AI", style = MaterialTheme.typography.titleLarge)
-                                    Text("MASTER MIND central intelligence ready.")
+
+                    LaunchedEffect(isAuthenticated) {
+                        while (true) {
+                            if (isAuthenticated) {
+                                try {
+                                    val resp = withContext(Dispatchers.IO) { apiClient.getCommandCentreStatus() }
+                                    if (resp.has("schemaVersion") && resp.has("engines") && resp.has("liveStats")) {
+                                        ccJson = resp
+                                        ccError = null
+                                    } else {
+                                        ccError = "Server returned an older Command Centre schema. Please update the server."
+                                    }
+                                } catch (e: Exception) {
+                                    ccError = e.message ?: "Unable to connect to Big Rani Command Centre."
+                                }
+                            } else {
+                                ccError = "Sign in to connect to Big Rani Command Centre."
+                            }
+                            delay(1800)
+                        }
+                    }
+
+                    val bigStatus = ccJson?.optJSONObject("bigRaniConnection")?.optString("status") ?: ""
+                    val isOnline = ccError == null && bigStatus == "connected"
+                    val memoryLine = ccJson?.optString("memoryStatusLine").orEmpty()
+                        .ifBlank { "Permanent memory ready — reading on every start." }
+                    val stats = ccJson?.optJSONObject("liveStats")
+                    val enginesArr = ccJson?.optJSONArray("engines")
+                    val coreArr = ccJson?.optJSONArray("fiveCoreTeam")
+                    val busObj = ccJson?.optJSONObject("memoryBus")
+                    val msgArr = ccJson?.optJSONArray("engineMessages")
+                    val tasksArr = ccJson?.optJSONArray("recentTasks")
+                    val reportsArr = ccJson?.optJSONArray("latestReports")
+
+                    val topEngines = mutableListOf<JSONObject>()
+                    val otherEngines = mutableListOf<JSONObject>()
+                    if (enginesArr != null) {
+                        for (i in 0 until enginesArr.length()) {
+                            val item = enginesArr.optJSONObject(i) ?: continue
+                            if (item.optString("group") == "top") topEngines.add(item)
+                            else otherEngines.add(item)
+                        }
+                    }
+
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (ccError != null) {
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        border = BorderStroke(1.dp, Color(0xFFF43F5E))
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(
+                                                "Command Centre Connection Issue",
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFF43F5E)
+                                            )
+                                            Text(ccError!!, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isOnline) Color(0xFF10B981) else Color(0xFFF43F5E))
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (isOnline) "Big Rani Online" else "Offline / Checking",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    OutlinedButton(onClick = { showFeedPanel = true }) {
+                                        Icon(Icons.Default.List, contentDescription = "Feed", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Panel")
+                                    }
+                                }
+                            }
+
+                            if (topEngines.isNotEmpty()) {
+                                item {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        topEngines.take(3).forEach { eng ->
+                                            val st = eng.optString("state", "sleeping")
+                                            val dotCol = stateColor(st)
+                                            Card(
+                                                modifier = Modifier.weight(1f),
+                                                border = BorderStroke(1.dp, dotCol.copy(alpha = 0.65f))
+                                            ) {
+                                                Column(Modifier.padding(8.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            eng.optString("name"),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .clip(CircleShape)
+                                                                .background(dotCol)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        eng.optString("lastMessage").ifBlank { st },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 9.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                                        val midX = size.width / 2f
+                                        val lineColor = if (isOnline) Color(0xFF10B981) else Color(0xFF64748B)
+                                        drawLine(lineColor.copy(alpha = 0.45f), Offset(size.width * 0.16f, 0f), Offset(midX, size.height), strokeWidth = 2f)
+                                        drawLine(lineColor.copy(alpha = 0.45f), Offset(midX, 0f), Offset(midX, size.height), strokeWidth = 2f)
+                                        drawLine(lineColor.copy(alpha = 0.45f), Offset(size.width * 0.84f, 0f), Offset(midX, size.height), strokeWidth = 2f)
+                                        if (topEngines.any { it.optString("state") == "running" || it.optString("state") == "completed" }) {
+                                            val dotY = size.height * travelProgress
+                                            drawCircle(Color(0xFF0EA5E9), radius = 4f, center = Offset(midX, dotY))
+                                        }
+                                    }
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        Surface(
+                                            modifier = Modifier.size(76.dp),
+                                            shape = CircleShape,
+                                            border = BorderStroke(3.dp, if (isOnline) Color(0xFF10B981) else Color(0xFFF43F5E)),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text("रानी", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Surface(
+                                            modifier = Modifier.size(24.dp),
+                                            shape = CircleShape,
+                                            color = if (isOnline) Color(0xFF10B981) else Color(0xFFF43F5E)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = if (isOnline) "Online" else "Offline",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("रानी RANI AI Command Centre", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(memoryLine, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                                    ) {
+                                        listOf(
+                                            "Mem" to (stats?.optInt("longTermMemory") ?: 0),
+                                            "Turns" to (stats?.optInt("turns") ?: 0),
+                                            "Ctx" to (stats?.optInt("context") ?: 0),
+                                            "Refs" to (stats?.optInt("references") ?: 0),
+                                            "Runs" to (stats?.optInt("runs") ?: 0)
+                                        ).forEach { (label, num) ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text("$label ", fontSize = 10.sp)
+                                                    Text("$num", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Five Core Team · Live Flow", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                        if (coreArr != null) {
+                                            for (i in 0 until coreArr.length()) {
+                                                val core = coreArr.optJSONObject(i) ?: continue
+                                                val st = core.optString("state", "sleeping")
+                                                val cColor = stateColor(st)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(cColor.copy(alpha = 0.08f))
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            "${core.optString("name")} · ${core.optString("roleLabel")}",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                        Text(
+                                                            core.optString("lastMessage").ifBlank { core.optString("subtitle") },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(10.dp)
+                                                            .clip(CircleShape)
+                                                            .background(cColor)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (msgArr != null && msgArr.length() > 0) {
+                                            val latestMsg = msgArr.optJSONObject(0)
+                                            if (latestMsg != null) {
+                                                Text(
+                                                    "${latestMsg.optString("from")} → ${latestMsg.optString("to")}: ${latestMsg.optString("summary")}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFF0EA5E9),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, stateColor(busObj?.optString("status") ?: "idle").copy(alpha = 0.6f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(8.dp)) {
+                                                Text(
+                                                    "Permanent Memory Bus · ${busObj?.optString("lastOp", "ready") ?: "ready"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    busObj?.optString("detail").orEmpty().ifBlank { "Read before work, saved permanently after." },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Text(
+                                    "Big Rani Engine Tree (${otherEngines.size + topEngines.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            items(otherEngines.chunked(2)) { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    pair.forEach { eng ->
+                                        val st = eng.optString("state", "sleeping")
+                                        val dotCol = stateColor(st)
+                                        Card(
+                                            modifier = Modifier.weight(1f),
+                                            border = BorderStroke(1.dp, dotCol.copy(alpha = 0.55f))
+                                        ) {
+                                            Column(Modifier.padding(8.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        eng.optString("name"),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(dotCol)
+                                                    )
+                                                }
+                                                Text(
+                                                    eng.optString("error").ifBlank {
+                                                        eng.optString("lastMessage").ifBlank { st }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
-                        items(tiles) { (title, route) ->
-                            ElevatedButton(
-                                onClick = { navController.navigate(route) },
+
+                        // Always-visible Bottom Controls on Home Command Centre
+                        Surface(
+                            tonalElevation = 4.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(title)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = quickDraft,
+                                        onValueChange = { quickDraft = it },
+                                        placeholder = { Text("Ask Rani...", fontSize = 13.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        enabled = !quickSending && quickDraft.isNotBlank(),
+                                        onClick = {
+                                            val text = quickDraft.trim()
+                                            quickDraft = ""
+                                            quickSending = true
+                                            scope.launch {
+                                                try {
+                                                    withContext(Dispatchers.IO) {
+                                                        apiClient.postCommandCentrePulse("listening", "completed", text.take(48), "listening", "understanding")
+                                                    }
+                                                    val resp = withContext(Dispatchers.IO) {
+                                                        apiClient.runCollectivePipeline(text, activeConversationId, true)
+                                                    }
+                                                    val replyText = resp.optString("reply").ifBlank { resp.optString("message") }
+                                                    messages.add(ComposeChatMsg(UUID.randomUUID().toString(), "user", text, selectedLanguage, "User"))
+                                                    if (replyText.isNotBlank()) {
+                                                        messages.add(ComposeChatMsg(UUID.randomUUID().toString(), "assistant", replyText, selectedLanguage, "Rani"))
+                                                        if (autoSpeakReplies) speakSafely(replyText)
+                                                    }
+                                                    showFeedPanel = true
+                                                    feedTab = "chat"
+                                                } catch (e: Exception) {
+                                                    ccError = e.message ?: "Could not send message."
+                                                } finally {
+                                                    quickSending = false
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                                    }
+                                    Button(onClick = {
+                                        scope.launch {
+                                            runCatching { withContext(Dispatchers.IO) { apiClient.postCommandCentrePulse("voice", "running", "Starting Live Call") } }
+                                        }
+                                        navController.navigate("live_voice")
+                                    }) {
+                                        Icon(Icons.Default.Call, contentDescription = "Live Call", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Live Call")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    IconButton(onClick = { autoSpeakReplies = !autoSpeakReplies }) {
+                                        Icon(
+                                            if (autoSpeakReplies) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                            contentDescription = "Speaker"
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            runCatching { withContext(Dispatchers.IO) { apiClient.postCommandCentrePulse("vision", "running", "Opening camera") } }
+                                        }
+                                        navController.navigate("chat")
+                                    }) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = "Camera")
+                                    }
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            runCatching { withContext(Dispatchers.IO) { apiClient.postCommandCentrePulse("screen_agent", "running", "Opening screen controls") } }
+                                        }
+                                        navController.navigate("master_mind")
+                                    }) {
+                                        Icon(Icons.Default.DesktopWindows, contentDescription = "Screen")
+                                    }
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            runCatching { withContext(Dispatchers.IO) { apiClient.postCommandCentrePulse("listening", "running", "Mic activated") } }
+                                        }
+                                        navController.navigate("live_voice")
+                                    }) {
+                                        Icon(Icons.Default.Mic, contentDescription = "Mic")
+                                    }
+                                }
                             }
                         }
+                    }
+
+                    if (showFeedPanel) {
+                        AlertDialog(
+                            onDismissRequest = { showFeedPanel = false },
+                            confirmButton = {
+                                TextButton(onClick = { showFeedPanel = false }) { Text("Close") }
+                            },
+                            title = { Text("Command Centre Feed") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("chat" to "Chat", "tasks" to "Tasks", "reports" to "Reports").forEach { (id, lbl) ->
+                                            if (feedTab == id) {
+                                                Button(onClick = { feedTab = id }) { Text(lbl, fontSize = 11.sp) }
+                                            } else {
+                                                OutlinedButton(onClick = { feedTab = id }) { Text(lbl, fontSize = 11.sp) }
+                                            }
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .height(280.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        when (feedTab) {
+                                            "chat" -> {
+                                                if (messages.isEmpty()) Text("No messages yet.")
+                                                messages.takeLast(16).forEach { m ->
+                                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                                        Column(Modifier.padding(8.dp)) {
+                                                            Text(if (m.role == "user") "You" else m.agent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                                            Text(m.text, fontSize = 12.sp)
+                                                            if (m.role != "user") {
+                                                                Row {
+                                                                    TextButton(onClick = { clipboard.setText(AnnotatedString(m.text)) }) {
+                                                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(14.dp))
+                                                                        Spacer(Modifier.width(4.dp))
+                                                                        Text("Copy", fontSize = 11.sp)
+                                                                    }
+                                                                    TextButton(onClick = { speakSafely(m.text) }) {
+                                                                        Icon(Icons.Default.VolumeUp, contentDescription = "Read Aloud", modifier = Modifier.size(14.dp))
+                                                                        Spacer(Modifier.width(4.dp))
+                                                                        Text("Read Aloud", fontSize = 11.sp)
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            "tasks" -> {
+                                                if (tasksArr == null || tasksArr.length() == 0) Text("No active tasks right now.")
+                                                else {
+                                                    for (i in 0 until tasksArr.length()) {
+                                                        val t = tasksArr.optJSONObject(i) ?: continue
+                                                        val body = t.optString("error").ifBlank { t.optString("result") }
+                                                        Card(modifier = Modifier.fillMaxWidth()) {
+                                                            Column(Modifier.padding(8.dp)) {
+                                                                Text(t.optString("title"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                                Text("${t.optString("assignedAgent")} · ${t.optString("status")}", fontSize = 10.sp)
+                                                                if (body.isNotBlank()) {
+                                                                    Text(body, fontSize = 11.sp)
+                                                                    Row {
+                                                                        TextButton(onClick = { clipboard.setText(AnnotatedString(body)) }) { Text("Copy", fontSize = 11.sp) }
+                                                                        TextButton(onClick = { speakSafely(body) }) { Text("Read Aloud", fontSize = 11.sp) }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            "reports" -> {
+                                                if (reportsArr == null || reportsArr.length() == 0) Text("No reports yet.")
+                                                else {
+                                                    for (i in 0 until reportsArr.length()) {
+                                                        val r = reportsArr.optJSONObject(i) ?: continue
+                                                        val summary = r.optString("summary")
+                                                        Card(modifier = Modifier.fillMaxWidth()) {
+                                                            Column(Modifier.padding(8.dp)) {
+                                                                Text(r.optString("title"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                                Text(summary, fontSize = 11.sp)
+                                                                Row {
+                                                                    TextButton(onClick = { clipboard.setText(AnnotatedString(summary)) }) { Text("Copy", fontSize = 11.sp) }
+                                                                    TextButton(onClick = { speakSafely(summary) }) { Text("Read Aloud", fontSize = 11.sp) }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        )
                     }
                 }
 

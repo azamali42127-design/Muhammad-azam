@@ -1,0 +1,122 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidMemoryRecord(data, userId, memoryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'key', 'value', 'category', 'approved', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'key', 'value', 'date', 'category', 'approved', 'legacyUserId', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == memoryId
+        && data.id.size() >= 1 && data.id.size() <= 80
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.key is string
+        && data.key.size() >= 1 && data.key.size() <= 120
+        && data.value is string
+        && data.value.size() >= 1 && data.value.size() <= 600
+        && (!('date' in data) || (data.date is string && data.date.size() >= 8 && data.date.size() <= 40))
+        && data.category is string
+        && data.category in ['profile', 'preference', 'project', 'instruction']
+        && data.approved is bool
+        && (!('legacyUserId' in data) || (data.legacyUserId is string && data.legacyUserId.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Primary top-level "memories" collection — strictly owner-only read & write
+    match /memories/{memoryId} {
+      allow get: if isVerifiedUser()
+        && isValidId(memoryId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(memoryId)
+        && isValidMemoryRecord(incoming(), request.auth.uid, memoryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(memoryId)
+        && isValidMemoryRecord(incoming(), request.auth.uid, memoryId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['key', 'value', 'date', 'category', 'approved', 'legacyUserId', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(memoryId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Legacy nested per-user memory path (kept for backward compatibility)
+    match /users/{userId}/memories/{memoryId} {
+      allow get: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(memoryId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(memoryId)
+        && isValidMemoryRecord(incoming(), userId, memoryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(memoryId)
+        && isValidMemoryRecord(incoming(), userId, memoryId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['key', 'value', 'date', 'category', 'approved', 'legacyUserId', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(memoryId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

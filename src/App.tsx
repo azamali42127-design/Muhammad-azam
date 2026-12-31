@@ -19,7 +19,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { apiFetch, getStoredToken, setStoredToken } from './api';
+import { auth } from './firebase';
+import { listFirestoreMemories } from './firestoreMemory';
 import { AuthScreens } from './components/AuthScreens';
 import { AvatarScreen, ChatScreen, LiveVoiceScreen } from './components/ChatAndVoiceScreens';
 import { HomeDashboard } from './components/HomeDashboard';
@@ -156,6 +159,7 @@ export default function App() {
   const [autoStartLiveCall, setAutoStartLiveCall] = useState(false);
   const [liveCallActive, setLiveCallActive] = useState(false);
   const [liveCallStatus, setLiveCallStatus] = useState('disconnected');
+  const [homeMicActive, setHomeMicActive] = useState(false);
   const [endCallSignal, setEndCallSignal] = useState(0);
   const [pendingIncidentBriefing, setPendingIncidentBriefing] = useState<string | null>(null);
   const [monitorAlerts, setMonitorAlerts] = useState<WebsiteMonitorItem[]>([]);
@@ -237,6 +241,38 @@ export default function App() {
         setBooting(false);
       });
   }, [loadWorkspaceData]);
+
+  // Automatically read Rani's memories from Firestore "memories" collection as soon as the app opens (verified owner only)
+  const lastLoadedFirestoreUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (!fbUser?.uid || !fbUser.emailVerified) {
+        lastLoadedFirestoreUidRef.current = null;
+        return;
+      }
+      const syncKey = `${fbUser.uid}:${user?.id ?? 'anon'}`;
+      if (lastLoadedFirestoreUidRef.current === syncKey) return;
+      lastLoadedFirestoreUidRef.current = syncKey;
+      void listFirestoreMemories(fbUser.uid)
+        .then(async (cloudRows) => {
+          if (cloudRows.length === 0) return;
+          syncServerMemoriesToLocal(cloudRows);
+          if (getStoredToken()) {
+            const res = await apiFetch<{ memories: MemoryItem[] }>('/api/memory/sync', {
+              method: 'POST',
+              body: JSON.stringify({ memories: cloudRows }),
+            }).catch(() => null);
+            if (res?.memories) {
+              syncServerMemoriesToLocal(res.memories);
+            }
+          }
+        })
+        .catch(() => {
+          // Non-blocking on startup (e.g. offline or sign-in not yet verified)
+        });
+    });
+    return () => unsubscribe();
+  }, [user?.id]);
 
   const resolveAndSetLocation = useCallback(async (lat: number, lon: number): Promise<UserLocationContext> => {
     const prev = lastGeocodedCoordsRef.current;
@@ -610,24 +646,7 @@ export default function App() {
 
   const renderScreen = () => {
     if (screen === 'home') {
-      return (
-        <HomeDashboard
-          user={user}
-          conversations={conversations}
-          reminders={reminders}
-          userLocation={userLocation}
-          onRefreshLocation={refreshUserLocation}
-          onUpdatePrefs={(p) => void handleUpdatePrefs(p)}
-          onNavigate={navigate}
-          onStartLiveCall={handleStartLiveCallFromHome}
-          onStartNewChat={handleStartNewChat}
-          onQuickSearch={handleQuickSearch}
-          onOpenConversation={(c) => {
-            setActiveConversation(c);
-            navigate('chat');
-          }}
-        />
-      );
+      return null;
     }
 
     if (screen === 'email') return <EmailSuiteScreen />;
@@ -847,6 +866,39 @@ export default function App() {
           onGoChat={() => navigate('chat')}
           onGoHome={() => navigate('home')}
         >
+          {(screen === 'home' || homeMicActive) && (
+            <div className={screen === 'home' ? '' : 'hidden'}>
+              <HomeDashboard
+                user={user}
+                conversations={conversations}
+                activeConversation={activeConversation}
+                reminders={reminders}
+                userLocation={userLocation}
+                onRefreshLocation={refreshUserLocation}
+                onUpdatePrefs={(p) => void handleUpdatePrefs(p)}
+                onNavigate={navigate}
+                onStartLiveCall={handleStartLiveCallFromHome}
+                onStartNewChat={handleStartNewChat}
+                onQuickSearch={handleQuickSearch}
+                onOpenConversation={(c) => {
+                  setActiveConversation(c);
+                  navigate('chat');
+                }}
+                onConversationUpdated={(c) => {
+                  setActiveConversation(c);
+                  setConversations((prev) => {
+                    const exists = prev.some((x) => x.id === c.id);
+                    const next = exists ? prev.map((x) => (x.id === c.id ? c : x)) : [c, ...prev];
+                    saveAllLocalConversations(next);
+                    return next;
+                  });
+                }}
+                onSpeakText={(text) => void speakAlertText(text)}
+                liveCallActive={liveCallActive}
+                onMicStateChange={setHomeMicActive}
+              />
+            </div>
+          )}
           {renderScreen()}
           {(screen === 'live_voice' || liveCallActive) && (
             <div className={screen === 'live_voice' ? '' : 'hidden'}>
@@ -875,6 +927,19 @@ export default function App() {
         </ScreenErrorBoundary>
       </main>
 
+      {homeMicActive && !liveCallActive && screen !== 'home' && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 rounded-full bg-sky-600 text-white px-4 py-2 shadow-2xl border border-sky-400/50 flex items-center gap-3 text-xs font-semibold">
+          <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+          <span>Mic Listening</span>
+          <button
+            type="button"
+            onClick={() => navigate('home')}
+            className="px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30"
+          >
+            Command Centre
+          </button>
+        </div>
+      )}
       {liveCallActive && screen !== 'live_voice' && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 rounded-full bg-emerald-600 text-white px-4 py-2 shadow-2xl border border-emerald-400/50 flex items-center gap-3 text-xs font-semibold">
           <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
