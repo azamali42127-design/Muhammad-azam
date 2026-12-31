@@ -84,12 +84,12 @@
         "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
       ],
       "activeAgents": [
-        "TASK AGENT",
+        "MASTER AGENT",
         "Research Agent"
       ],
       "activeEngines": [
         "collective_memory",
-        "server_monitor"
+        "reasoning"
       ],
       "connectedClients": [],
       "lastLanguage": "en",
@@ -97,12 +97,12 @@
       "lastUpdatedByClient": "web_view",
       "openIssuesCount": 0,
       "openRemindersCount": 0,
-      "updatedAt": "2026-12-31T14:54:59.946Z"
+      "updatedAt": "2026-12-31T14:54:59.955Z"
     }
   },
   "lessons": [],
   "resolvedConflicts": [],
   "lastConsolidationByUser": {},
-  "pipelineRunsCount": 4,
-  "lastPipelineAt": "2026-12-31T14:54:59.912Z"
+  "pipelineRunsCount": 5,
+  "lastPipelineAt": "2026-12-31T14:54:59.955Z"
 }

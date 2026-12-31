@@ -9,9 +9,7 @@ import {
   Code2,
   Cpu,
   Database,
-  Ear,
   Eye,
-  GitBranch,
   Globe,
   Layers,
   Lock,
@@ -49,6 +47,11 @@ import {
   CommandCentreReportItem,
   CommandCentreTaskItem,
 } from './CommandCentrePanel';
+import {
+  FiveCoreEnginesLed,
+  type CoreEngineId,
+  type CoreExecutionFlowStep,
+} from './FiveCoreEnginesLed';
 
 type LiveEngineVisualState = 'sleeping' | 'idle' | 'running' | 'completed' | 'error';
 
@@ -97,6 +100,8 @@ interface CommandCentreStatusPayload {
     runs: number;
   };
   fiveCoreTeam: CoreTeamEngineStatus[];
+  currentActiveEngine?: CoreEngineId | null;
+  executionFlow?: CoreExecutionFlowStep[];
   memoryBus: {
     status: LiveEngineVisualState;
     lastOp: 'read' | 'write' | 'ready';
@@ -193,14 +198,6 @@ const STATE_STYLES: Record<
     boxBg: 'bg-white/80 dark:bg-[#091229]/85',
   },
 };
-
-const CORE_ICON_MAP = {
-  listening: Ear,
-  understanding: Brain,
-  thinking: GitBranch,
-  command: Cpu,
-  reply: MessageSquare,
-} as const;
 
 function getEngineIcon(iconKey: string) {
   switch (iconKey) {
@@ -388,6 +385,7 @@ export function HomeDashboard({
     activeConversation ?? conversations[0] ?? null,
   );
   const [selectedEngine, setSelectedEngine] = useState<EngineBoxStatus | null>(null);
+  const [liveStreamMode, setLiveStreamMode] = useState<'sse' | 'polling' | 'offline'>('polling');
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const lastPulseSentRef = useRef<number>(0);
@@ -444,10 +442,153 @@ export function HomeDashboard({
 
   useEffect(() => {
     void fetchStatus();
+    let es: EventSource | null = null;
+    let sseConnected = false;
+    const token = getStoredToken();
+    const coreIds = new Set<string>(['listening', 'understanding', 'thinking', 'command', 'reply']);
+
+    if (token && typeof EventSource !== 'undefined') {
+      try {
+        es = new EventSource(`/api/command-centre/stream?token=${encodeURIComponent(token)}`);
+        es.onopen = () => {
+          sseConnected = true;
+          setLiveStreamMode('sse');
+        };
+        es.onmessage = (evt) => {
+          try {
+            const payload = JSON.parse(evt.data) as
+              | { type: 'snapshot'; status: CommandCentreStatusPayload }
+              | {
+                  type: 'pulse';
+                  engineId: string;
+                  state: LiveEngineVisualState;
+                  message: string | null;
+                  error: string | null;
+                  timestamp: string;
+                }
+              | { type: 'message'; message: InterEngineMessage }
+              | {
+                  type: 'memory';
+                  status: LiveEngineVisualState;
+                  lastOp: 'read' | 'write' | 'ready';
+                  detail: string;
+                  timestamp: string;
+                };
+
+            if (payload.type === 'snapshot' && isValidStatusPayload(payload.status)) {
+              sseConnected = true;
+              setLiveStreamMode('sse');
+              setStatus(payload.status);
+              setStatusError(null);
+              setLastUpdatedAt(
+                new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+              );
+              return;
+            }
+
+            setLastUpdatedAt(
+              new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            );
+
+            setStatus((prev) => {
+              if (!prev) return prev;
+              if (payload.type === 'pulse') {
+                const updatedCore = coreIds.has(payload.engineId)
+                  ? prev.fiveCoreTeam.map((c) =>
+                      c.id === payload.engineId
+                        ? {
+                            ...c,
+                            state: payload.state,
+                            lastMessage: payload.message ?? c.lastMessage,
+                            updatedAt: payload.timestamp,
+                          }
+                        : c,
+                    )
+                  : prev.fiveCoreTeam;
+                const updatedEngines = prev.engines.map((e) =>
+                  e.id === payload.engineId
+                    ? {
+                        ...e,
+                        state: payload.state,
+                        lastMessage: payload.message ?? e.lastMessage,
+                        error: payload.error,
+                        updatedAt: payload.timestamp,
+                      }
+                    : e,
+                );
+                const updatedFlow: CoreExecutionFlowStep[] =
+                  coreIds.has(payload.engineId) && payload.state !== 'sleeping'
+                    ? [
+                        ...(prev.executionFlow ?? []),
+                        {
+                          id: `live_${payload.engineId}_${payload.timestamp}`,
+                          engineId: payload.engineId,
+                          state: payload.state,
+                          message: payload.message,
+                          error: payload.error,
+                          timestamp: payload.timestamp,
+                        },
+                      ].slice(-12)
+                    : (prev.executionFlow ?? []);
+                const nextActive =
+                  updatedCore.find((c) => c.state === 'running')?.id ??
+                  updatedCore.find((c) => c.state === 'error')?.id ??
+                  null;
+                return {
+                  ...prev,
+                  fiveCoreTeam: updatedCore,
+                  engines: updatedEngines,
+                  executionFlow: updatedFlow,
+                  currentActiveEngine: nextActive,
+                };
+              }
+              if (payload.type === 'message') {
+                return {
+                  ...prev,
+                  engineMessages: [payload.message, ...prev.engineMessages].slice(0, 10),
+                };
+              }
+              if (payload.type === 'memory') {
+                return {
+                  ...prev,
+                  memoryBus: {
+                    status: payload.status,
+                    lastOp: payload.lastOp,
+                    detail: payload.detail,
+                    updatedAt: payload.timestamp,
+                  },
+                };
+              }
+              return prev;
+            });
+          } catch {
+            // Skip malformed SSE event
+          }
+        };
+        es.onerror = () => {
+          sseConnected = false;
+          setLiveStreamMode('polling');
+        };
+      } catch {
+        sseConnected = false;
+        setLiveStreamMode('polling');
+      }
+    }
+
+    // Periodic reconciliation poll (also reconciles completed/error TTL expiry back to sleeping)
     const timer = setInterval(() => {
       void fetchStatus();
-    }, 1500);
-    return () => clearInterval(timer);
+      if (!sseConnected) {
+        setLiveStreamMode('polling');
+      }
+    }, 3000);
+
+    return () => {
+      clearInterval(timer);
+      if (es) {
+        es.close();
+      }
+    };
   }, [fetchStatus]);
 
   useEffect(() => {
@@ -741,16 +882,13 @@ export function HomeDashboard({
         ? 'listening'
         : 'idle';
 
-  const coreTeam = status?.fiveCoreTeam ?? [
-    { id: 'listening', name: 'Listening', subtitle: 'Hears in real time', roleLabel: 'Heard', state: 'sleeping', lastMessage: null, updatedAt: null },
-    { id: 'understanding', name: 'Understanding', subtitle: 'NLU & Context Mapper', roleLabel: 'Understood', state: 'sleeping', lastMessage: null, updatedAt: null },
-    { id: 'thinking', name: 'Thinking', subtitle: 'Reasoning & Dialogue', roleLabel: 'Decided', state: 'sleeping', lastMessage: null, updatedAt: null },
-    { id: 'command', name: 'Command', subtitle: 'Master Mind & Actions', roleLabel: 'Working', state: 'sleeping', lastMessage: null, updatedAt: null },
-    { id: 'reply', name: 'Reply', subtitle: 'Response & Voice', roleLabel: 'Replying', state: 'sleeping', lastMessage: null, updatedAt: null },
+  const coreTeam: CoreTeamEngineStatus[] = status?.fiveCoreTeam ?? [
+    { id: 'listening', name: 'Listening Engine', subtitle: 'Live speech & text input', roleLabel: 'Heard', state: 'sleeping', lastMessage: null, updatedAt: null },
+    { id: 'understanding', name: 'Understanding Engine', subtitle: 'NLU & Context Mapper', roleLabel: 'Understood', state: 'sleeping', lastMessage: null, updatedAt: null },
+    { id: 'thinking', name: 'Thinking Engine', subtitle: 'Reasoning & Dialogue Manager', roleLabel: 'Decided', state: 'sleeping', lastMessage: null, updatedAt: null },
+    { id: 'command', name: 'Command Engine', subtitle: 'Master Mind & Action Orchestrator', roleLabel: 'Working', state: 'sleeping', lastMessage: null, updatedAt: null },
+    { id: 'reply', name: 'Reply Engine', subtitle: 'Response Generator & Voice', roleLabel: 'Replying', state: 'sleeping', lastMessage: null, updatedAt: null },
   ];
-
-  const getMessageBetween = (fromId: string, toId: string): InterEngineMessage | undefined =>
-    status?.engineMessages.find((m) => m.from === fromId && m.to === toId);
 
   const hubTopState: LiveEngineVisualState = topEngines.some((e) => e.state === 'error')
     ? 'error'
@@ -936,98 +1074,19 @@ export function HomeDashboard({
         <LiveSvgConnector state={hubTopState} className="h-7 w-24" viewBox="0 0 100 28" d="M 50 0 L 50 28" />
       </section>
 
-      {/* FIVE CORE ENGINES TEAM + PERMANENT MEMORY BUS UNDER ALL FIVE */}
-      <section
-        aria-label="Five core engines team"
-        className="rounded-2xl border border-slate-200 bg-white/80 p-3 shadow-xs dark:border-indigo-500/20 dark:bg-[#081026]/80"
-      >
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-            Five Core Team · Live Flow
-          </h2>
-          <div className="flex items-center gap-3 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-sky-500" /> Running
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" /> Done
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-slate-400" /> Waiting
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-rose-500" /> Error
-            </span>
-          </div>
-        </div>
+      {/* FIVE CORE ENGINES LIVE LED SYSTEM + MASTER MIND CENTRAL CONTROLLER */}
+      <FiveCoreEnginesLed
+        coreTeam={coreTeam}
+        currentActiveEngine={status?.currentActiveEngine ?? null}
+        engineMessages={status?.engineMessages ?? []}
+        executionFlow={status?.executionFlow ?? []}
+        liveStreamMode={statusError ? 'offline' : liveStreamMode}
+      />
 
-        {/* Desktop horizontal connected flow / mobile vertical flow */}
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-5 md:gap-0 md:items-stretch">
-          {coreTeam.map((core, idx) => {
-            const style = STATE_STYLES[core.state] ?? STATE_STYLES.sleeping;
-            const Icon = CORE_ICON_MAP[core.id] ?? Cpu;
-            const nextCore = coreTeam[idx + 1];
-            const betweenMsg = nextCore ? getMessageBetween(core.id, nextCore.id) : undefined;
-            const lineState: LiveEngineVisualState = betweenMsg?.state ?? (core.state === 'completed' || core.state === 'running' ? core.state : 'sleeping');
-            return (
-              <div key={core.id} className="flex flex-col md:flex-row md:items-center">
-                <div
-                  className={`flex-1 rounded-xl border p-2.5 transition ${style.boxBorder} ${style.boxBg}`}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <Icon className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-300" />
-                      <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
-                        {core.name}
-                      </span>
-                    </div>
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${style.dot} ${
-                        core.state === 'running' ? 'animate-pulse' : ''
-                      }`}
-                      aria-label={style.label}
-                    />
-                  </div>
-                  <div className="mt-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    {core.roleLabel} · {core.subtitle}
-                  </div>
-                  <div className={`mt-1 truncate text-[10px] font-semibold ${style.badgeText}`}>
-                    {core.lastMessage || style.label}
-                  </div>
-                </div>
-
-                {nextCore && (
-                  <div className="flex flex-col items-center justify-center md:w-7 shrink-0 py-0.5 md:py-0">
-                    <LiveSvgConnector
-                      state={lineState}
-                      className="h-4 w-5 md:hidden"
-                      viewBox="0 0 20 20"
-                      d="M 10 0 L 10 20"
-                    />
-                    <LiveSvgConnector
-                      state={lineState}
-                      className="hidden h-5 w-7 md:block"
-                      viewBox="0 0 28 20"
-                      d="M 0 10 L 28 10"
-                    />
-                    {betweenMsg && (
-                      <span
-                        title={betweenMsg.summary}
-                        className="max-w-[160px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 md:hidden dark:bg-slate-800 dark:text-slate-300"
-                      >
-                        {betweenMsg.summary}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Live inter-engine message feed ticker (only when fresh real messages exist) */}
+      {/* Live inter-engine message feed & Permanent Memory Bus preserved directly below */}
+      <div className="mt-2.5 space-y-2">
         {(status?.engineMessages.length ?? 0) > 0 && (
-          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-2 dark:border-slate-800">
+          <div className="flex flex-wrap gap-1.5 px-0.5">
             {status!.engineMessages.slice(0, 4).map((msg) => {
               const s = STATE_STYLES[msg.state] ?? STATE_STYLES.sleeping;
               return (
@@ -1046,9 +1105,8 @@ export function HomeDashboard({
           </div>
         )}
 
-        {/* Permanent Memory Bus running under all five core engines */}
         <div
-          className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
             (STATE_STYLES[status?.memoryBus.status ?? 'idle'] ?? STATE_STYLES.idle).boxBorder
           } ${(STATE_STYLES[status?.memoryBus.status ?? 'idle'] ?? STATE_STYLES.idle).boxBg}`}
         >
@@ -1072,7 +1130,7 @@ export function HomeDashboard({
             }`}
           />
         </div>
-      </section>
+      </div>
 
       {/* Connector from core hub into engine tree */}
       <div className="flex justify-center">

@@ -98,6 +98,30 @@
       "openIssuesCount": 0,
       "openRemindersCount": 0,
       "updatedAt": "2026-12-31T14:54:59.955Z"
+    },
+    "probe_user": {
+      "userId": "probe_user",
+      "activeGoal": null,
+      "activeTaskId": null,
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT"
+      ],
+      "activeEngines": [
+        "collective_memory"
+      ],
+      "connectedClients": [],
+      "lastLanguage": "en",
+      "lastTone": "professional",
+      "lastUpdatedByClient": "server",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-31T16:41:06.008Z"
     }
   },
   "lessons": [],

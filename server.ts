@@ -205,6 +205,7 @@ import {
   recordMemoryBusEvent,
   recordReferenceHit,
   runCommandCentreVerification,
+  subscribeCommandCentreEvents,
   type LiveEngineVisualState,
 } from './server/commandCentre.ts';
 import { containsSensitiveSecret } from './server/advancedIntelligence.ts';
@@ -717,7 +718,18 @@ async function startServer() {
     });
 
     try {
+      recordEnginePulse({
+        id: 'listening',
+        state: 'running',
+        message: userText ? `Receiving: "${userText.slice(0, 42)}"` : 'Receiving attachment',
+      });
       if (!hasGeminiKey()) {
+        recordEnginePulse({
+          id: 'listening',
+          state: 'error',
+          message: 'API key missing',
+          error: 'API_KEY_INVALID',
+        });
         throw new Error('API_KEY_INVALID');
       }
 
@@ -967,11 +979,28 @@ async function startServer() {
           conv.updatedAt = new Date().toISOString();
           saveConversation(conv);
           sendEvent({ type: 'done', conversation: conv, message: assistantMsg });
+          recordEnginePulse({
+            id: 'command',
+            state: 'error',
+            message: 'Image generation failed',
+            error: reasonText.slice(0, 120),
+          });
           res.end();
           return;
         }
       }
 
+      recordEnginePulse({
+        id: 'understanding',
+        state: 'running',
+        message: 'Analyzing intent & context',
+      });
+      recordInterEngineMessage(
+        'listening',
+        'understanding',
+        userText ? `"${userText.slice(0, 38)}"` : 'Media input',
+        'running',
+      );
       const memories = listMemories(user.id);
       const recentContextMessages = getRecentMessagesForUser(user.id, recentMessages, conv, 25);
       const collectivePacket = buildCollectiveMemoryPacketSync({
@@ -2204,6 +2233,52 @@ async function startServer() {
   // --- COMMAND CENTRE STATUS & REAL PASS/FAIL VERIFICATION ---
   app.get('/api/command-centre/status', requireAuth, (req: AuthedRequest, res) => {
     return res.json(getCommandCentreStatus(req.user!.id));
+  });
+
+  app.get('/api/command-centre/stream', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const headerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : undefined;
+    const authedUser = getUserByToken(headerToken || queryToken);
+    if (!authedUser) {
+      return res.status(401).json({ error: 'Authentication required for live engine stream.' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendSse = (payload: unknown) => {
+      if (res.writableEnded) return;
+      try {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // Ignore broken pipe; close listener cleans up
+      }
+    };
+
+    // Push immediate truthful snapshot on connect
+    sendSse({ type: 'snapshot', status: getCommandCentreStatus(authedUser.id) });
+
+    const unsubscribe = subscribeCommandCentreEvents((event) => {
+      sendSse(event);
+    });
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) return;
+      try {
+        res.write(`: keepalive ${Date.now()}\n\n`);
+      } catch {
+        // Ignored; close cleans up
+      }
+    }, 15_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
   });
 
   app.post('/api/command-centre/verify', requireAuth, async (req: AuthedRequest, res) => {
@@ -4358,11 +4433,21 @@ async function startServer() {
               const content = message.serverContent;
               if (content?.inputTranscription?.text) {
                 liveInputTurnBuffer = `${liveInputTurnBuffer} ${content.inputTranscription.text}`.trim();
+                recordEnginePulse({
+                  id: 'listening',
+                  state: 'running',
+                  message: `Live speech: "${content.inputTranscription.text.slice(0, 36)}"`,
+                });
                 sendToClient({ type: 'inputTranscript', text: content.inputTranscription.text });
               }
               if ((content?.modelTurn?.parts?.length || content?.turnComplete) && liveInputTurnBuffer) {
                 const spokenText = liveInputTurnBuffer;
                 liveInputTurnBuffer = '';
+                recordEnginePulse({ id: 'listening', state: 'completed', message: `Heard: "${spokenText.slice(0, 36)}"` });
+                recordEnginePulse({ id: 'understanding', state: 'completed', message: 'Voice intent parsed' });
+                recordEnginePulse({ id: 'thinking', state: 'running', message: 'Formulating live voice response' });
+                recordInterEngineMessage('listening', 'understanding', `"${spokenText.slice(0, 34)}"`, 'completed');
+                recordInterEngineMessage('understanding', 'thinking', 'Live voice turn', 'running');
                 if (user.preferences.memoryEnabled) {
                   const spokenFact = detectExplicitMemoryFact(spokenText);
                   if (spokenFact) {
@@ -4372,7 +4457,17 @@ async function startServer() {
                 }
               }
               if (content?.outputTranscription?.text) {
+                recordEnginePulse({
+                  id: 'reply',
+                  state: 'running',
+                  message: `Speaking: "${content.outputTranscription.text.slice(0, 36)}"`,
+                });
                 sendToClient({ type: 'outputTranscript', text: content.outputTranscription.text });
+              }
+              if (content?.turnComplete) {
+                recordEnginePulse({ id: 'thinking', state: 'completed', message: 'Turn decided' });
+                recordEnginePulse({ id: 'reply', state: 'completed', message: 'Spoke live reply' });
+                recordInterEngineMessage('reply', 'user', 'Live voice turn complete', 'completed');
               }
               const liveGrounding = (content as { groundingMetadata?: unknown } | undefined)?.groundingMetadata;
               if (liveGrounding) {
@@ -4386,6 +4481,9 @@ async function startServer() {
                 if (call.name === 'searchWeb' && session) {
                   const activeSession = session;
                   const query = String((call.args as { query?: string } | undefined)?.query ?? '').trim();
+                  recordEnginePulse({ id: 'command', state: 'running', message: `Live search: "${query.slice(0, 34)}"` });
+                  recordEnginePulse({ id: 'browser_agents', state: 'running', message: `Searching: "${query.slice(0, 28)}"` });
+                  recordInterEngineMessage('thinking', 'command', `searchWeb("${query.slice(0, 28)}")`, 'running');
                   void (async () => {
                     try {
                       const prefLang = liveLanguage === 'auto' ? 'hi' : liveLanguage;
@@ -4397,6 +4495,9 @@ async function startServer() {
                       if (result.sources.length > 0) {
                         sendToClient({ type: 'grounding', sources: result.sources });
                       }
+                      recordEnginePulse({ id: 'command', state: 'completed', message: `${result.sources.length} web sources` });
+                      recordEnginePulse({ id: 'browser_agents', state: 'completed', message: `${result.sources.length} sources` });
+                      recordInterEngineMessage('command', 'reply', `Found ${result.sources.length} source(s)`, 'completed');
                       activeSession.sendToolResponse({
                         functionResponses: [
                           {
@@ -4413,6 +4514,8 @@ async function startServer() {
                     } catch (err) {
                       const errMessage = err instanceof Error ? err.message : String(err);
                       console.error('[Live Voice searchWeb Error]', err);
+                      recordEnginePulse({ id: 'command', state: 'error', message: 'searchWeb failed', error: errMessage.slice(0, 120) });
+                      recordEnginePulse({ id: 'browser_agents', state: 'error', message: 'Search failed', error: errMessage.slice(0, 120) });
                       sendToClient({ type: 'consoleError', message: `Live Search error: ${errMessage}` });
                       if (connId !== activeConnId || clientClosed || localClosed || session !== activeSession) return;
                       try {

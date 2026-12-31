@@ -46,6 +46,41 @@ export interface InterEngineMessage {
   timestamp: string;
 }
 
+export interface ExecutionFlowStep {
+  id: string;
+  engineId: string;
+  state: LiveEngineVisualState;
+  message: string | null;
+  error: string | null;
+  timestamp: string;
+}
+
+export type CommandCentreLiveEvent =
+  | { type: 'pulse'; engineId: string; state: LiveEngineVisualState; message: string | null; error: string | null; timestamp: string }
+  | { type: 'message'; message: InterEngineMessage }
+  | { type: 'memory'; status: LiveEngineVisualState; lastOp: 'read' | 'write' | 'ready'; detail: string; timestamp: string };
+
+type CommandCentreListener = (event: CommandCentreLiveEvent) => void;
+const EVENT_LISTENERS = new Set<CommandCentreListener>();
+
+export function subscribeCommandCentreEvents(listener: CommandCentreListener): () => void {
+  EVENT_LISTENERS.add(listener);
+  return () => {
+    EVENT_LISTENERS.delete(listener);
+  };
+}
+
+function emitCommandCentreEvent(event: CommandCentreLiveEvent): void {
+  if (EVENT_LISTENERS.size === 0) return;
+  for (const listener of EVENT_LISTENERS) {
+    try {
+      listener(event);
+    } catch {
+      // Never let one disconnected listener break engine execution
+    }
+  }
+}
+
 export interface EngineBoxStatus {
   id: string;
   name: string;
@@ -78,7 +113,10 @@ interface PulseRecord {
 
 const LIVE_PULSES = new Map<string, PulseRecord>();
 const ENGINE_MESSAGES: InterEngineMessage[] = [];
+const EXECUTION_FLOW: ExecutionFlowStep[] = [];
 const MAX_ENGINE_MESSAGES = 18;
+const MAX_EXECUTION_FLOW = 14;
+const CORE_TEAM_IDS = new Set<string>(['listening', 'understanding', 'thinking', 'command', 'reply']);
 let memoryBusEvent: {
   status: LiveEngineVisualState;
   lastOp: 'read' | 'write' | 'ready';
@@ -105,25 +143,49 @@ export function recordEnginePulse(params: {
   holdMs?: number;
 }): void {
   const nowMs = Date.now();
+  const timestamp = new Date(nowMs).toISOString();
   const hold =
     params.state === 'completed'
-      ? (params.holdMs ?? 3800)
+      ? (params.holdMs ?? 4500)
       : params.state === 'running'
         ? (params.holdMs ?? 25000)
         : params.state === 'error'
-          ? (params.holdMs ?? 12000)
+          ? (params.holdMs ?? 15000)
           : null;
+  const cleanMsg = params.message ? params.message.slice(0, 120) : null;
+  const cleanErr = params.error ?? null;
   LIVE_PULSES.set(params.id, {
     state: params.state,
-    message: params.message ? params.message.slice(0, 120) : null,
-    error: params.error ?? null,
-    updatedAt: new Date(nowMs).toISOString(),
+    message: cleanMsg,
+    error: cleanErr,
+    updatedAt: timestamp,
     expiresAtMs: hold ? nowMs + hold : null,
   });
   if (params.state === 'running') {
     if (params.id === 'context_mapper' || params.id === 'understanding') totalContextOps += 1;
     if (params.id === 'command' || params.id === 'action_orchestrator') totalSessionRuns += 1;
   }
+  if (CORE_TEAM_IDS.has(params.id) && params.state !== 'sleeping') {
+    EXECUTION_FLOW.push({
+      id: createId('flw'),
+      engineId: params.id,
+      state: params.state,
+      message: cleanMsg,
+      error: cleanErr,
+      timestamp,
+    });
+    if (EXECUTION_FLOW.length > MAX_EXECUTION_FLOW) {
+      EXECUTION_FLOW.splice(0, EXECUTION_FLOW.length - MAX_EXECUTION_FLOW);
+    }
+  }
+  emitCommandCentreEvent({
+    type: 'pulse',
+    engineId: params.id,
+    state: params.state,
+    message: cleanMsg,
+    error: cleanErr,
+    timestamp,
+  });
 }
 
 export function recordInterEngineMessage(
@@ -134,32 +196,43 @@ export function recordInterEngineMessage(
 ): void {
   const cleanSummary = summary.replace(/\s+/g, ' ').trim().slice(0, 100);
   if (!cleanSummary) return;
-  ENGINE_MESSAGES.unshift({
+  const msg: InterEngineMessage = {
     id: createId('emsg'),
     from,
     to,
     summary: cleanSummary,
     state,
     timestamp: new Date().toISOString(),
-  });
+  };
+  ENGINE_MESSAGES.unshift(msg);
   if (ENGINE_MESSAGES.length > MAX_ENGINE_MESSAGES) {
     ENGINE_MESSAGES.length = MAX_ENGINE_MESSAGES;
   }
+  emitCommandCentreEvent({ type: 'message', message: msg });
 }
 
 export function recordMemoryBusEvent(op: 'read' | 'write', detail: string): void {
   const nowMs = Date.now();
+  const timestamp = new Date(nowMs).toISOString();
+  const cleanDetail = detail.slice(0, 110);
   memoryBusEvent = {
     status: op === 'read' ? 'running' : 'completed',
     lastOp: op,
-    detail: detail.slice(0, 110),
-    updatedAt: new Date(nowMs).toISOString(),
+    detail: cleanDetail,
+    updatedAt: timestamp,
     expiresAtMs: nowMs + 4200,
   };
+  emitCommandCentreEvent({
+    type: 'memory',
+    status: memoryBusEvent.status,
+    lastOp: op,
+    detail: cleanDetail,
+    timestamp,
+  });
   recordEnginePulse({
     id: 'memory',
     state: op === 'read' ? 'running' : 'completed',
-    message: detail,
+    message: cleanDetail,
     holdMs: 4200,
   });
 }
@@ -238,6 +311,8 @@ export interface CommandCentreStatus {
     runs: number;
   };
   fiveCoreTeam: CoreTeamEngineStatus[];
+  currentActiveEngine: CoreTeamEngineId | null;
+  executionFlow: ExecutionFlowStep[];
   memoryBus: {
     status: LiveEngineVisualState;
     lastOp: 'read' | 'write' | 'ready';
@@ -551,6 +626,16 @@ export function getCommandCentreStatus(userId: string): CommandCentreStatus {
     (m) => new Date(m.timestamp).getTime() >= activeMessageCutoff,
   ).slice(0, 10);
 
+  const activeCore =
+    fiveCoreTeam.find((e) => e.state === 'running')?.id ??
+    fiveCoreTeam.find((e) => e.state === 'error')?.id ??
+    null;
+
+  const flowCutoff = Date.now() - 90_000;
+  const recentFlow = EXECUTION_FLOW.filter(
+    (s) => new Date(s.timestamp).getTime() >= flowCutoff,
+  ).slice(-12);
+
   return {
     checkedAt,
     schemaVersion: API_SCHEMA_VERSION,
@@ -565,6 +650,8 @@ export function getCommandCentreStatus(userId: string): CommandCentreStatus {
       runs: Math.max(collectiveRunsCount, totalSessionRuns + tasks.length),
     },
     fiveCoreTeam,
+    currentActiveEngine: activeCore,
+    executionFlow: recentFlow,
     memoryBus: {
       status: memReady ? memoryBusEvent.status : 'error',
       lastOp: memoryBusEvent.lastOp,
