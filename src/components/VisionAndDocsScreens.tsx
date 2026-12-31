@@ -6,15 +6,21 @@ import {
   FileText,
   Image as ImageIcon,
   MessageSquare,
+  Mic,
+  PhoneCall,
   ScanText,
   Share2,
   Sparkles,
+  Square,
+  SwitchCamera,
   Trash2,
   Upload,
+  Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { apiFetch, fileToBase64, fileToDataUrl } from '../api';
-import { ChatAttachment, DocumentItem, ScreenId } from '../types';
+import { ChatAttachment, DocumentItem, ScreenId, SupportedLanguage } from '../types';
 
 interface VisionAndDocsScreensProps {
   screen:
@@ -25,6 +31,7 @@ interface VisionAndDocsScreensProps {
     | 'pdf_assistant'
     | 'document_manager';
   selectedImage: { name: string; mimeType: string; dataUrl: string } | null;
+  language?: SupportedLanguage;
   onSelectImage: (img: { name: string; mimeType: string; dataUrl: string } | null) => void;
   onSendAttachmentToChat: (att: ChatAttachment) => void;
   onNavigate: (screen: ScreenId) => void;
@@ -33,6 +40,7 @@ interface VisionAndDocsScreensProps {
 export function VisionAndDocsScreens({
   screen,
   selectedImage,
+  language = 'auto',
   onSelectImage,
   onSendAttachmentToChat,
   onNavigate,
@@ -43,16 +51,26 @@ export function VisionAndDocsScreens({
   // Camera state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraAudioRef = useRef<HTMLAudioElement | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
+  const [cameraAnswer, setCameraAnswer] = useState('');
+  const [analyzingCamera, setAnalyzingCamera] = useState(false);
 
   // Image Understanding / OCR state
   const [visionPrompt, setVisionPrompt] = useState('Describe what you see and extract any text.');
   const [visionResult, setVisionResult] = useState('');
 
-  // Image Generation state
+  // Image Generation & Background Studio state
+  const [studioTab, setStudioTab] = useState<'create' | 'background'>('create');
   const [genPrompt, setGenPrompt] = useState('');
+  const [bgPrompt, setBgPrompt] = useState('');
   const [aspectRatio, setAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
   const [generatedUrl, setGeneratedUrl] = useState('');
+  const [voiceTarget, setVoiceTarget] = useState<'create' | 'background' | null>(null);
+  const [transcribingTarget, setTranscribingTarget] = useState<'create' | 'background' | null>(null);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
 
   // Documents state
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -64,18 +82,39 @@ export function VisionAndDocsScreens({
   const stopCamera = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraActive(false);
   };
 
   useEffect(() => {
     if (screen !== 'camera') {
       stopCamera();
+      if (cameraAudioRef.current) {
+        cameraAudioRef.current.pause();
+        cameraAudioRef.current = null;
+      }
     }
     if (screen === 'pdf_assistant' || screen === 'document_manager') {
       void loadDocuments();
     }
-    return () => stopCamera();
+    return () => {
+      stopCamera();
+      if (cameraAudioRef.current) {
+        cameraAudioRef.current.pause();
+        cameraAudioRef.current = null;
+      }
+    };
   }, [screen]);
+
+  useEffect(() => {
+    if (cameraActive && streamRef.current && videoRef.current) {
+      const videoEl = videoRef.current;
+      videoEl.srcObject = streamRef.current;
+      void videoEl.play().catch(() => {});
+    }
+  }, [cameraActive, cameraFacing]);
 
   const loadDocuments = async () => {
     try {
@@ -89,40 +128,145 @@ export function VisionAndDocsScreens({
     }
   };
 
-  const startCamera = async () => {
+  const startCamera = async (facingOverride?: 'environment' | 'user') => {
     setError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-      }, 50);
-    } catch {
-      setError('Camera access was denied or no camera device is available.');
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setError('Camera is not supported in this browser.');
+      return;
     }
+    const targetFacing = facingOverride ?? cameraFacing;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        setError(
+          name === 'NotAllowedError' || name === 'PermissionDeniedError'
+            ? 'कैमरे की अनुमति बंद है। कृपया ब्राउज़र/फ़ोन सेटिंग्स में Camera Allow करें।'
+            : 'कैमरा शुरू नहीं हो सका या डिवाइस पर कोई कैमरा उपलब्ध नहीं मिला।',
+        );
+        setCameraActive(false);
+        return;
+      }
+    }
+
+    streamRef.current = stream;
+    setCameraFacing(targetFacing);
+    setCameraActive(true);
   };
 
-  const capturePhoto = () => {
+  const captureCurrentFrameDataUrl = (): string | null => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return null;
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth || 1280;
     canvas.height = video.videoHeight || 720;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    return canvas.toDataURL('image/jpeg', 0.88);
+  };
+
+  const capturePhoto = () => {
+    const dataUrl = captureCurrentFrameDataUrl();
+    if (!dataUrl) {
+      setError('कैमरा फ़ीड तैयार हो रही है, कृपया एक सेकंड बाद पुनः प्रयास करें।');
+      return;
+    }
     onSelectImage({
       name: `capture_${Date.now()}.jpg`,
       mimeType: 'image/jpeg',
       dataUrl,
     });
     stopCamera();
+  };
+
+  const speakCameraSummary = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    try {
+      if (cameraAudioRef.current) {
+        cameraAudioRef.current.pause();
+        cameraAudioRef.current = null;
+      }
+      const tts = await apiFetch<{ audioBase64: string; mimeType: string }>('/api/voice/tts', {
+        method: 'POST',
+        body: JSON.stringify({ text: clean }),
+      });
+      const audio = new Audio(`data:${tts.mimeType};base64,${tts.audioBase64}`);
+      cameraAudioRef.current = audio;
+      await audio.play();
+    } catch {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(clean));
+        } catch {}
+      }
+    }
+  };
+
+  const askRaniWhatSheSees = async (speakResult = true) => {
+    setError(null);
+    let imageToInspect = selectedImage?.dataUrl || '';
+    if (cameraActive) {
+      const liveFrame = captureCurrentFrameDataUrl();
+      if (liveFrame) {
+        imageToInspect = liveFrame;
+        onSelectImage({
+          name: `camera_look_${Date.now()}.jpg`,
+          mimeType: 'image/jpeg',
+          dataUrl: liveFrame,
+        });
+      }
+    }
+    if (!imageToInspect) {
+      setError('पहले कैमरा खोलें या फोटो कैप्चर करें।');
+      return;
+    }
+
+    setAnalyzingCamera(true);
+    try {
+      const promptText =
+        language === 'en'
+          ? 'Look closely at what is in front of the camera and describe it clearly in 2-3 simple sentences.'
+          : language === 'ur'
+            ? 'کیمرے کے سامنے جو کچھ نظر آ رہا ہے اسے غور سے دیکھیں اور 2 سے 3 آسان جملوں میں واضح بتائیں۔'
+            : 'कैमरे के सामने जो कुछ दिख रहा है उसे ध्यान से देखकर 2-3 साफ़ वाक्यों में बताओ।';
+      const res = await apiFetch<{ analysis: string }>('/api/vision/analyze', {
+        method: 'POST',
+        body: JSON.stringify({
+          imageDataUrl: imageToInspect,
+          prompt: promptText,
+          mode: 'understand',
+          language,
+        }),
+      });
+      setCameraAnswer(res.analysis);
+      setVisionResult(res.analysis);
+      if (speakResult && res.analysis) {
+        void speakCameraSummary(res.analysis);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'कैमरा विश्लेषण नहीं हो सका।');
+    } finally {
+      setAnalyzingCamera(false);
+    }
   };
 
   const handleGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,6 +312,10 @@ export function VisionAndDocsScreens({
 
   const generateImage = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!genPrompt.trim()) {
+      setError('Please enter or speak a description for the image.');
+      return;
+    }
     setLoading(true);
     setError(null);
     setGeneratedUrl('');
@@ -181,6 +329,91 @@ export function VisionAndDocsScreens({
       setError(err instanceof Error ? err.message : 'Image generation failed.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const replacePhotoBackground = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedImage) {
+      setError('Please upload or capture a photo first.');
+      return;
+    }
+    if (!bgPrompt.trim()) {
+      setError('Please describe or speak the new background you want.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setGeneratedUrl('');
+    try {
+      const res = await apiFetch<{ imageUrl: string }>('/api/image/edit-background', {
+        method: 'POST',
+        body: JSON.stringify({
+          imageDataUrl: selectedImage.dataUrl,
+          backgroundPrompt: bgPrompt,
+          aspectRatio,
+        }),
+      });
+      setGeneratedUrl(res.imageUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Photo background edit failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleVoicePrompt = async (target: 'create' | 'background') => {
+    setError(null);
+    if (voiceTarget === target && voiceRecorderRef.current) {
+      voiceRecorderRef.current.stop();
+      setVoiceTarget(null);
+      return;
+    }
+    if (voiceRecorderRef.current && voiceTarget) {
+      voiceRecorderRef.current.stop();
+      setVoiceTarget(null);
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      voiceChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 200) return;
+        setTranscribingTarget(target);
+        try {
+          const base64 = await fileToBase64(new File([blob], 'prompt.webm', { type: blob.type }));
+          const res = await apiFetch<{ transcript: string }>('/api/voice/transcribe', {
+            method: 'POST',
+            body: JSON.stringify({
+              audioBase64: base64,
+              mimeType: blob.type || 'audio/webm',
+            }),
+          });
+          if (res.transcript?.trim()) {
+            if (target === 'create') {
+              setGenPrompt(res.transcript.trim());
+            } else {
+              setBgPrompt(res.transcript.trim());
+            }
+          } else {
+            setError('Could not detect speech in the recording. Please try again.');
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Voice transcription failed.');
+        } finally {
+          setTranscribingTarget(null);
+        }
+      };
+      voiceRecorderRef.current = recorder;
+      recorder.start();
+      setVoiceTarget(target);
+    } catch {
+      setError('Microphone permission denied or unavailable on this device.');
     }
   };
 
@@ -274,17 +507,26 @@ export function VisionAndDocsScreens({
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Camera Capture</h1>
+            <h1 className="text-2xl font-bold tracking-tight">कैमरा विज़न · Camera Look</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Capture a live photo for RANI to describe, read text (OCR), or discuss in chat.
+              कैमरा खोलें — रानी देखकर तुरंत बताएगी कि सामने क्या है।
             </p>
           </div>
-          <button
-            onClick={() => onNavigate('gallery')}
-            className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium"
-          >
-            Open Gallery
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => onNavigate('live_voice')}
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium flex items-center gap-2"
+            >
+              <PhoneCall className="w-4 h-4" />
+              <span>लाइव कॉल + कैमरा</span>
+            </button>
+            <button
+              onClick={() => onNavigate('gallery')}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium"
+            >
+              Open Gallery
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -294,82 +536,149 @@ export function VisionAndDocsScreens({
         )}
 
         <div className="grid lg:grid-cols-2 gap-6">
-          <div className="rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden flex flex-col items-center justify-center min-h-[340px] p-4">
+          <div className="rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden flex flex-col items-center justify-center min-h-[360px] p-4">
             {cameraActive ? (
               <div className="w-full space-y-4">
-                <video ref={videoRef} autoPlay playsInline className="w-full max-h-[380px] rounded-xl object-cover bg-black" />
-                <div className="flex items-center justify-center gap-3">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full max-h-[380px] rounded-xl object-cover bg-black"
+                />
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
-                    onClick={capturePhoto}
-                    className="min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2"
+                    type="button"
+                    onClick={() => void askRaniWhatSheSees(true)}
+                    disabled={analyzingCamera}
+                    className="min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 disabled:opacity-60 text-white text-sm font-semibold flex items-center gap-2"
                   >
-                    <Camera className="w-4 h-4" />
-                    <span>Capture Photo</span>
+                    <Sparkles className="w-4 h-4" />
+                    <span>{analyzingCamera ? 'रानी देख रही है...' : 'रानी देखकर बताओ'}</span>
                   </button>
                   <button
-                    onClick={stopCamera}
-                    className="min-h-[44px] px-4 rounded-xl bg-slate-800 text-white text-sm"
+                    type="button"
+                    onClick={capturePhoto}
+                    className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2"
                   >
-                    Stop Camera
+                    <Camera className="w-4 h-4" />
+                    <span>Photo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void startCamera(cameraFacing === 'environment' ? 'user' : 'environment')}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-sm flex items-center gap-1.5"
+                  >
+                    <SwitchCamera className="w-4 h-4" />
+                    <span>Flip</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="min-h-[44px] px-4 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-sm"
+                  >
+                    Stop
                   </button>
                 </div>
               </div>
             ) : (
               <div className="text-center space-y-4 py-10">
-                <Camera className="w-12 h-12 text-slate-500 mx-auto" />
-                <p className="text-sm text-slate-300">Camera permission is requested only when you tap Open Camera.</p>
+                <Camera className="w-12 h-12 text-cyan-400 mx-auto" />
+                <p className="text-sm text-slate-300">
+                  कैमरा चालू करने के लिए नीचे बटन दबाएँ।
+                </p>
                 <button
+                  type="button"
                   onClick={() => void startCamera()}
-                  className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium"
+                  className="min-h-[46px] px-6 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-sm font-semibold"
                 >
-                  Open Camera
+                  कैमरा खोलें · Open Camera
                 </button>
               </div>
             )}
           </div>
 
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 flex flex-col justify-between space-y-4">
-            <h2 className="text-lg font-semibold">Captured Preview</h2>
-            {selectedImage ? (
-              <>
+          <div className="rounded-2xl bg-white dark:bg-[#0b132b] border border-slate-200 dark:border-indigo-500/20 p-6 flex flex-col justify-between space-y-4">
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold">रानी की नज़र · Vision Result</h2>
+
+              {cameraAnswer && (
+                <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-indigo-700 dark:text-amber-300">
+                      रानी ने देखा:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void speakCameraSummary(cameraAnswer)}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>सुनें</span>
+                    </button>
+                  </div>
+                  <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-100 whitespace-pre-wrap">
+                    {cameraAnswer}
+                  </p>
+                </div>
+              )}
+
+              {selectedImage ? (
                 <img
                   src={selectedImage.dataUrl}
                   alt={selectedImage.name}
-                  className="w-full max-h-72 object-contain rounded-xl bg-slate-100 dark:bg-slate-950"
+                  className="w-full max-h-64 object-contain rounded-xl bg-slate-100 dark:bg-slate-950"
                 />
-                <div className="flex flex-wrap gap-2.5">
-                  <button
-                    onClick={() => onNavigate('image_understanding')}
-                    className="min-h-[44px] px-4 rounded-xl bg-indigo-600 text-white text-sm font-medium"
-                  >
-                    Analyze / OCR
-                  </button>
-                  <button
-                    onClick={() => {
-                      onSendAttachmentToChat({
-                        type: 'image',
-                        name: selectedImage.name,
-                        mimeType: selectedImage.mimeType,
-                        dataUrl: selectedImage.dataUrl,
-                      });
-                      onNavigate('chat');
-                    }}
-                    className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium"
-                  >
-                    Send to Chat
-                  </button>
-                  <button
-                    onClick={() => onSelectImage(null)}
-                    className="min-h-[44px] px-4 rounded-xl text-red-600 dark:text-red-400 text-sm"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </>
-            ) : (
-              <p className="text-sm text-slate-500 dark:text-slate-400 py-12 text-center">
-                No captured photo selected yet.
-              </p>
+              ) : (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-10 text-center">
+                  अभी कोई फोटो कैप्चर नहीं हुई है। कैमरा खोलकर "रानी देखकर बताओ" दबाएँ।
+                </p>
+              )}
+            </div>
+
+            {selectedImage && (
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void askRaniWhatSheSees(true)}
+                  disabled={analyzingCamera}
+                  className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-sm font-medium"
+                >
+                  {analyzingCamera ? 'देख रही है...' : 'बताओ क्या है'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('image_understanding')}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                >
+                  OCR / Detail
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSendAttachmentToChat({
+                      type: 'image',
+                      name: selectedImage.name,
+                      mimeType: selectedImage.mimeType,
+                      dataUrl: selectedImage.dataUrl,
+                    });
+                    onNavigate('chat');
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                >
+                  Send to Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectImage(null);
+                    setCameraAnswer('');
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl text-red-600 dark:text-red-400 text-sm"
+                >
+                  Remove
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -428,6 +737,17 @@ export function VisionAndDocsScreens({
                   className="min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium"
                 >
                   Understand &amp; Extract Text
+                </button>
+                <button
+                  onClick={() => {
+                    setStudioTab('background');
+                    setGeneratedUrl('');
+                    onNavigate('image_generation');
+                  }}
+                  className="min-h-[44px] px-5 rounded-xl border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 text-sm font-medium flex items-center gap-2"
+                >
+                  <Wand2 className="w-4 h-4" />
+                  <span>Change Background</span>
                 </button>
                 <button
                   onClick={() => {
@@ -549,20 +869,70 @@ export function VisionAndDocsScreens({
   }
 
   if (screen === 'image_generation') {
+    const bgPresets = [
+      'Modern bright luxury office interior with soft natural sunlight',
+      'Sunny tropical ocean beach with clear blue sky and soft waves',
+      'Scenic mountain peak at golden sunset with warm atmospheric glow',
+      'Clean minimalist pure white professional photography studio backdrop',
+      'Evening city skyline with bokeh lights and warm reflections',
+    ];
+
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">AI Image Generation</h1>
+            <h1 className="text-2xl font-bold tracking-tight">AI Image Studio &amp; Background Editor</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Create images via Gemini image generation (requires a billing-enabled Gemini API key).
+              Speak or type a description to create images, or upload a photo to replace its background.
             </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => onNavigate('image_understanding')}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium"
+            >
+              Image Analysis
+            </button>
+            <button
+              onClick={() => onNavigate('camera')}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium"
+            >
+              Take Photo
+            </button>
+          </div>
+        </div>
+
+        {/* Studio Mode Tabs */}
+        <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 gap-1">
           <button
-            onClick={() => onNavigate('image_understanding')}
-            className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium"
+            type="button"
+            onClick={() => {
+              setStudioTab('create');
+              setError(null);
+            }}
+            className={`min-h-[38px] px-4 rounded-lg text-xs font-medium flex items-center gap-2 ${
+              studioTab === 'create'
+                ? 'bg-white dark:bg-slate-800 shadow-sm text-indigo-600 dark:text-indigo-400'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
           >
-            Image Analysis
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Create Image</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStudioTab('background');
+              setError(null);
+            }}
+            className={`min-h-[38px] px-4 rounded-lg text-xs font-medium flex items-center gap-2 ${
+              studioTab === 'background'
+                ? 'bg-white dark:bg-slate-800 shadow-sm text-indigo-600 dark:text-indigo-400'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Change Photo Background</span>
           </button>
         </div>
 
@@ -573,68 +943,228 @@ export function VisionAndDocsScreens({
         )}
 
         <div className="grid lg:grid-cols-2 gap-6">
-          <form
-            onSubmit={generateImage}
-            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4"
-          >
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1.5">Image Prompt</label>
-              <textarea
-                rows={4}
-                required
-                value={genPrompt}
-                onChange={(e) => setGenPrompt(e.target.value)}
-                placeholder="Describe the image you want RANI to create..."
-                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1.5">Aspect Ratio</label>
-              <div className="grid grid-cols-4 gap-2">
-                {(['1:1', '16:9', '9:16', '4:3'] as const).map((ratio) => (
+          {studioTab === 'create' ? (
+            <form
+              onSubmit={generateImage}
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-medium text-slate-500">Image Prompt (Type or Speak)</label>
                   <button
                     type="button"
-                    key={ratio}
-                    onClick={() => setAspectRatio(ratio)}
-                    className={`min-h-[40px] rounded-lg border text-xs font-medium ${
-                      aspectRatio === ratio
-                        ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-                        : 'border-slate-200 dark:border-slate-800'
+                    onClick={() => void toggleVoicePrompt('create')}
+                    className={`min-h-[32px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                      voiceTarget === 'create'
+                        ? 'bg-amber-600 text-white'
+                        : 'border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
-                    {ratio}
+                    {voiceTarget === 'create' ? <Square className="w-3 h-3" /> : <Mic className="w-3.5 h-3.5" />}
+                    <span>
+                      {voiceTarget === 'create'
+                        ? 'Stop Listening'
+                        : transcribingTarget === 'create'
+                          ? 'Transcribing...'
+                          : 'Speak Description'}
+                    </span>
                   </button>
-                ))}
+                </div>
+                <textarea
+                  rows={4}
+                  required
+                  value={genPrompt}
+                  onChange={(e) => setGenPrompt(e.target.value)}
+                  placeholder="Describe or speak the image you want RANI to create (English, Hindi, or Urdu)..."
+                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                />
               </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60"
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1.5">Aspect Ratio</label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(['1:1', '16:9', '9:16', '4:3'] as const).map((ratio) => (
+                    <button
+                      type="button"
+                      key={ratio}
+                      onClick={() => setAspectRatio(ratio)}
+                      className={`min-h-[40px] rounded-lg border text-xs font-medium ${
+                        aspectRatio === ratio
+                          ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      {ratio}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{loading ? 'Generating Image...' : 'Generate Image'}</span>
+              </button>
+            </form>
+          ) : (
+            <form
+              onSubmit={replacePhotoBackground}
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4"
             >
-              <Sparkles className="w-4 h-4" />
-              <span>{loading ? 'Generating Image...' : 'Generate Image'}</span>
-            </button>
-          </form>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1.5">1. Upload Photo</label>
+                {selectedImage ? (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium truncate">{selectedImage.name}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="cursor-pointer text-indigo-600 dark:text-indigo-400 hover:underline">
+                          Change Photo
+                          <input type="file" accept="image/*" onChange={handleGalleryUpload} className="hidden" />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => onSelectImage(null)}
+                          className="text-red-500 hover:text-red-400"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                    <img
+                      src={selectedImage.dataUrl}
+                      alt={selectedImage.name}
+                      className="max-h-44 mx-auto rounded-lg object-contain"
+                    />
+                  </div>
+                ) : (
+                  <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-6 cursor-pointer hover:border-indigo-500 transition-colors">
+                    <Upload className="w-6 h-6 text-indigo-600 dark:text-indigo-400 mb-2" />
+                    <span className="text-sm font-medium">Upload Photo to Edit Background</span>
+                    <span className="text-xs text-slate-500 mt-1">PNG, JPG, or WebP up to 10 MB</span>
+                    <input type="file" accept="image/*" onChange={handleGalleryUpload} className="hidden" />
+                  </label>
+                )}
+              </div>
 
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 flex flex-col items-center justify-center min-h-[320px] space-y-4">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-medium text-slate-500">2. New Background (Type or Speak)</label>
+                  <button
+                    type="button"
+                    onClick={() => void toggleVoicePrompt('background')}
+                    className={`min-h-[32px] px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                      voiceTarget === 'background'
+                        ? 'bg-amber-600 text-white'
+                        : 'border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {voiceTarget === 'background' ? <Square className="w-3 h-3" /> : <Mic className="w-3.5 h-3.5" />}
+                    <span>
+                      {voiceTarget === 'background'
+                        ? 'Stop Listening'
+                        : transcribingTarget === 'background'
+                          ? 'Transcribing...'
+                          : 'Speak Background'}
+                    </span>
+                  </button>
+                </div>
+                <textarea
+                  rows={3}
+                  required
+                  value={bgPrompt}
+                  onChange={(e) => setBgPrompt(e.target.value)}
+                  placeholder="Describe the new background (e.g., sunny beach at sunset, modern office, studio portrait)..."
+                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {bgPresets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBgPrompt(preset)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-indigo-500 text-[11px] text-slate-600 dark:text-slate-300"
+                    >
+                      {preset.split(' ').slice(0, 3).join(' ')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1.5">Output Aspect Ratio</label>
+                <div className="grid grid-cols-4 gap-2">
+                  {(['1:1', '16:9', '9:16', '4:3'] as const).map((ratio) => (
+                    <button
+                      type="button"
+                      key={ratio}
+                      onClick={() => setAspectRatio(ratio)}
+                      className={`min-h-[40px] rounded-lg border text-xs font-medium ${
+                        aspectRatio === ratio
+                          ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      {ratio}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading || !selectedImage}
+                className="w-full min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <Wand2 className="w-4 h-4" />
+                <span>{loading ? 'Replacing Background...' : 'Change Background'}</span>
+              </button>
+            </form>
+          )}
+
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 flex flex-col items-center justify-center min-h-[340px] space-y-4">
             {generatedUrl ? (
               <>
-                <img src={generatedUrl} alt={genPrompt} className="max-h-80 rounded-xl object-contain" />
-                <a
-                  href={generatedUrl}
-                  download={`rani_image_${Date.now()}.png`}
-                  className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium flex items-center gap-2"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Image</span>
-                </a>
+                <img
+                  src={generatedUrl}
+                  alt={studioTab === 'create' ? genPrompt : bgPrompt}
+                  className="max-h-80 rounded-xl object-contain"
+                />
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <a
+                    href={generatedUrl}
+                    download={`rani_image_${Date.now()}.png`}
+                    className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Image</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSendAttachmentToChat({
+                        type: 'image',
+                        name: `rani_studio_${Date.now()}.png`,
+                        mimeType: 'image/png',
+                        dataUrl: generatedUrl,
+                      });
+                      onNavigate('chat');
+                    }}
+                    className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium flex items-center gap-2"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>Send to Chat</span>
+                  </button>
+                </div>
               </>
             ) : (
-              <p className="text-sm text-slate-500 dark:text-slate-400 text-center">
-                Generated artwork will appear here. If your Gemini key is on the free tier, upgrade in Settings &gt; Secrets to enable image generation.
+              <p className="text-sm text-slate-500 dark:text-slate-400 text-center max-w-sm">
+                {studioTab === 'create'
+                  ? 'Speak or type a prompt to generate an image. If your Gemini key is on the free tier, enable billing in Settings > Secrets for image generation.'
+                  : 'Upload a photo and describe or speak your desired background to replace it.'}
               </p>
             )}
           </div>

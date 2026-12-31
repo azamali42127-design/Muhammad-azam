@@ -1,0 +1,74 @@
+name: Build Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build RANI AI Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools build-tools;34.0.0 build-tools;35.0.0 platforms;android-35
+
+      - name: Prepare gradlew
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Stage APK in apk/ folder
+        run: |
+          mkdir -p apk
+          cp app/build/outputs/apk/debug/app-debug.apk apk/RANI-AI.apk
+          ls -lh apk/RANI-AI.apk
+
+      - name: Upload RANI AI Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RANI-AI-debug-apk
+          path: apk/RANI-AI.apk
+
+      - name: Build Signed Release APK (when signing secrets are set)
+        if: env.RANI_KEYSTORE_BASE64 != ''
+        env:
+          RANI_KEYSTORE_BASE64: ${{ secrets.RANI_KEYSTORE_BASE64 }}
+          RANI_KEYSTORE_PASSWORD: ${{ secrets.RANI_KEYSTORE_PASSWORD }}
+          RANI_KEY_ALIAS: ${{ secrets.RANI_KEY_ALIAS }}
+          RANI_KEY_PASSWORD: ${{ secrets.RANI_KEY_PASSWORD }}
+        run: |
+          KS_PATH="${{ runner.temp }}/rani-release.jks"
+          printf '%s' "$RANI_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+          RANI_KEYSTORE_PATH="$KS_PATH" ./gradlew assembleRelease --no-daemon
+          rm -f "$KS_PATH"
+          cp app/build/outputs/apk/release/app-release.apk apk/RANI-AI-release.apk
+          ls -lh apk/RANI-AI-release.apk
+
+      - name: Upload RANI AI Release APK
+        if: hashFiles('apk/RANI-AI-release.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: RANI-AI-release-apk
+          path: apk/RANI-AI-release.apk

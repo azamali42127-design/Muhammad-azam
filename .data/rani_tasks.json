@@ -1,0 +1,62 @@
+[
+  {
+    "taskId": "mmt_1798558765916_vegra",
+    "userId": "diag_tmp",
+    "title": "audit code and inspect project",
+    "assignedAgent": "DEVELOPER AGENT",
+    "selectedEngine": "code_agent, auto_builder",
+    "status": "failed",
+    "startedAt": "2026-12-29T15:39:25.917Z",
+    "completedAt": "2026-12-29T15:39:25.936Z",
+    "result": "[Code Agent] done: Checked 10 key files, 119 REST routes. Legacy gemini-2.5-flash hits: 0. BACKUP_SERVER_API_TOKEN is unset for signed Big Rani ↔ Small Rani ca | [Auto Builder] failed: Project structure: done (All 10 core modules present.) | Persistence store (.data/rani_db.json): done (Local database file active (Firestore",
+    "error": "Project structure: done (All 10 core modules present.) | Persistence store (.data/rani_db.json): done (Local database file active (Firestore skipped because Firebase setup was declined).) | Local headless Chromium: done (Binary found; 3023 MB free RAM (min 450 MB).) | Gemini AI key: done (GEMINI_API_KEY configured (value hidden).) | Small Rani (Fly.io) link: failed (Unreachable: unknown)",
+    "timeoutMs": 90000,
+    "priority": "normal",
+    "deduplicated": false
+  },
+  {
+    "taskId": "mmt_1798558747430_j14pd",
+    "userId": "gst_b80fe9a53d0677a9",
+    "title": "audit code and inspect project",
+    "assignedAgent": "DEVELOPER AGENT",
+    "selectedEngine": "code_agent, auto_builder",
+    "status": "failed",
+    "startedAt": "2026-12-29T15:39:07.430Z",
+    "completedAt": "2026-12-29T15:39:07.440Z",
+    "result": "[Code Agent] done: Checked 10 key files, 119 REST routes. Legacy gemini-2.5-flash hits: 0. GOOGLE_SEARCH_API_KEY is unset (fallback RSS/web search still runs w | [Auto Builder] failed: Project structure: done (All 10 core modules present.) | Persistence store (.data/rani_db.json): done (Local database file active (Firestore",
+    "error": "Project structure: done (All 10 core modules present.) | Persistence store (.data/rani_db.json): done (Local database file active (Firestore skipped because Firebase setup was declined).) | Local headless Chromium: done (Binary found; 3034 MB free RAM (min 450 MB).) | Gemini AI key: done (GEMINI_API_KEY configured (value hidden).) | Small Rani (Fly.io) link: failed (Unreachable: fetch failed (ECON",
+    "timeoutMs": 90000,
+    "priority": "normal",
+    "deduplicated": false
+  },
+  {
+    "taskId": "mmt_1798558741486_jryos",
+    "userId": "gst_b80fe9a53d0677a9",
+    "title": "Lahore weather today",
+    "assignedAgent": "RESEARCH AGENT",
+    "selectedEngine": "weather_engine",
+    "status": "done",
+    "startedAt": "2026-12-29T15:39:01.486Z",
+    "completedAt": "2026-12-29T15:39:03.711Z",
+    "result": "[Live Weather Engine] done: Live Weather Report for Lahore, Pakistan (Lat 31.5580, Lon 74.3507):\n- Condition: Clear sky\n- Temperature: 9.1°C (Feels like 7°C)\n- Humidity",
+    "error": null,
+    "timeoutMs": 90000,
+    "priority": "normal",
+    "deduplicated": false
+  },
+  {
+    "taskId": "mmt_1798558723480_gmhn0",
+    "userId": "gst_a8c5365548eb4581",
+    "title": "Lahore weather today",
+    "assignedAgent": "RESEARCH AGENT",
+    "selectedEngine": "weather_engine",
+    "status": "done",
+    "startedAt": "2026-12-29T15:38:43.480Z",
+    "completedAt": "2026-12-29T15:38:46.219Z",
+    "result": "[Live Weather Engine] done: Live Weather Report for Lahore, Pakistan (Lat 31.5580, Lon 74.3507):\n- Condition: Clear sky\n- Temperature: 9.1°C (Feels like 7°C)\n- Humidity",
+    "error": null,
+    "timeoutMs": 90000,
+    "priority": "normal",
+    "deduplicated": false
+  }
+]

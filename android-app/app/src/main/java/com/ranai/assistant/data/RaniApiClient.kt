@@ -1,32 +1,37 @@
 package com.ranai.assistant.data
 
 import com.ranai.assistant.BuildConfig
-
-import com.ranai.assistant.data.security.SecurityManager
+import com.ranai.assistant.core.RaniLanguage
+import com.ranai.assistant.core.SecurityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
 import okhttp3.Cookie
 import okhttp3.CookieJar
-
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class RaniApiClient(private val securityManager: SecurityManager) {
-
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
-
-    private val baseUrl = if (BuildConfig.DEBUG) {
-        "http://10.0.2.2:8000"
-    } else {
-        BuildConfig.BACKEND_URL
-    }
+    private val baseUrl = BuildConfig.BACKEND_BASE_URL.trimEnd('/')
+    private val baseHttpUrl: HttpUrl? = baseUrl.toHttpUrlOrNull()
 
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -44,126 +49,570 @@ class RaniApiClient(private val securityManager: SecurityManager) {
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val now = System.currentTimeMillis()
-            val host = url.host
             val result = mutableListOf<Cookie>()
-            val existing = cookieStore[host]
+            val existing = cookieStore[url.host]
             if (existing != null) {
                 synchronized(existing) {
-                    existing.removeAll { it.expiresAt < now }
+                    existing.removeAll { it.expiresAt <= now }
                     result.addAll(existing)
+                }
+            }
+            if (baseHttpUrl != null && url.host == baseHttpUrl.host) {
+                if (result.none { it.name == "aistudio_auth_flow_test" }) {
+                    result.add(
+                        Cookie.Builder()
+                            .name("aistudio_auth_flow_test")
+                            .value("1")
+                            .domain(url.host)
+                            .path("/")
+                            .secure()
+                            .build()
+                    )
+                }
+                if (result.none { it.name == "__SECURE-aistudio_auth_flow_may_set_cookies" }) {
+                    result.add(
+                        Cookie.Builder()
+                            .name("__SECURE-aistudio_auth_flow_may_set_cookies")
+                            .value("true")
+                            .domain(url.host)
+                            .path("/")
+                            .secure()
+                            .build()
+                    )
                 }
             }
             return result
         }
     }
 
-    private val okHttpClient = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder()
         .cookieJar(cookieJar)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(65, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(70, TimeUnit.SECONDS)
         .build()
 
-    suspend fun checkBankHealth(): JSONObject = withContext(Dispatchers.IO) {
-        ensureBackendCookieSession(force = true)
-        executeGetJson("/api/health")
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    @Volatile
+    private var sessionPrimed = false
+
+    private fun currentPhoneDateTimeInfo(): Pair<String, String> {
+        val tz = TimeZone.getDefault()
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss (EEEE)", Locale.getDefault())
+        sdf.timeZone = tz
+        return sdf.format(Date()) to tz.id
     }
 
-    private suspend fun executeGetJson(path: String): JSONObject {
-        val request = Request.Builder()
-            .url("$baseUrl$path")
-            .header("Accept", "application/json")
-            .header("X-Requested-With", "com.ranai.assistant")
-            .build()
-
-        return executeAndParseJson(request)
+    private fun isTimeoutException(e: IOException): Boolean {
+        return e is SocketTimeoutException ||
+            e is InterruptedIOException ||
+            e.message.orEmpty().contains("timed out", ignoreCase = true) ||
+            e.message.orEmpty().contains("timeout", ignoreCase = true)
     }
 
-    private suspend fun ensureBackendCookieSession(force: Boolean = false) {
-        val loginToken = securityManager.getLoginToken()
-        if (loginToken.isNullOrBlank()) {
-            return
+    private fun mapNetworkException(e: IOException, path: String): IllegalStateException {
+        return if (isTimeoutException(e)) {
+            IllegalStateException(
+                "TIMEOUT_ERROR: Read timed out while connecting to $path. Retries exhausted; please check your connection.",
+                e
+            )
+        } else {
+            IllegalStateException(
+                "INTERNET_ERROR: Network error while calling $path (${e.message ?: "connection failed"}).",
+                e
+            )
         }
+    }
 
+    private fun looksLikeHtml(raw: String, contentType: String?): Boolean {
+        val trimmed = raw.trimStart().lowercase()
+        val ct = contentType.orEmpty().lowercase()
+        return ct.contains("text/html") ||
+            trimmed.startsWith("<!doctype") ||
+            trimmed.startsWith("<html") ||
+            trimmed.startsWith("<!")
+    }
+
+    private fun checkPrivateLoginRedirect(finalUrl: HttpUrl, rawBody: String) {
+        val host = finalUrl.host.lowercase()
+        val path = finalUrl.encodedPath.lowercase()
+        if (host.contains("accounts.google.com") || path.contains("servicelogin") || rawBody.contains("accounts.google.com/ServiceLogin")) {
+            throw IllegalStateException(
+                "NON_JSON_OR_OLD_DEPLOY: Server redirected to accounts.google.com login page. Please use the Shared/Public backend URL."
+            )
+        }
+    }
+
+    private fun validateBackendUrl() {
+        if (baseUrl.isBlank() || baseUrl.contains("example.invalid") || !baseUrl.startsWith("https://")) {
+            throw IllegalStateException("INVALID_BACKEND_URL: HTTPS backend URL is not configured.")
+        }
+    }
+
+    private fun sleepBackoff(ms: Long) {
         try {
-            executePostJson("/api/session/init", JSONObject().apply {
-                put("token", loginToken)
-                put("force", force)
-            })
-        } catch (e: Exception) {
-            e.printStackTrace()
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+            // Preserve interrupt cleanly
+            Thread.currentThread().interrupt()
         }
     }
 
-    private suspend fun executePostJson(path: String, body: JSONObject, allowRetry: Boolean = true): JSONObject {
+    private fun ensureBackendCookieSession(force: Boolean = false) {
+        validateBackendUrl()
+        if (sessionPrimed && !force) return
+        if (force) {
+            sessionPrimed = false
+            baseHttpUrl?.host?.let { cookieStore.remove(it) }
+        }
+
+        // Up to 3 attempts with backoff so proxy cookie checks & cold starts settle cleanly
+        var lastError: Throwable? = null
+        for (attempt in 1..3) {
+            val req = Request.Builder()
+                .url("$baseUrl/api/health")
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "com.ranai.assistant")
+                .get()
+                .build()
+            try {
+                client.newCall(req).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    val ct = res.header("content-type")
+                    checkPrivateLoginRedirect(res.request.url, raw)
+                    if (res.isSuccessful && !looksLikeHtml(raw, ct)) {
+                        try {
+                            val json = JSONObject(raw)
+                            if (json.has("ok") || json.has("status")) {
+                                sessionPrimed = true
+                                return
+                            }
+                        } catch (_: Exception) {
+                            lastError = IllegalStateException("NON_JSON_OR_OLD_DEPLOY: /api/health returned malformed JSON (HTTP ${res.code}).")
+                        }
+                    } else if (looksLikeHtml(raw, ct)) {
+                        lastError = IllegalStateException(
+                            "NON_JSON_OR_OLD_DEPLOY: /api/health returned HTML instead of JSON (HTTP ${res.code}, path=${res.request.url.encodedPath}). Ensure backend is deployed cleanly and Shared/Public."
+                        )
+                    } else {
+                        lastError = IllegalStateException("Backend health check failed (HTTP ${res.code}).")
+                    }
+                }
+            } catch (e: IOException) {
+                lastError = mapNetworkException(e, "/api/health")
+            }
+            if (attempt < 3) sleepBackoff(500L * attempt)
+        }
+        throw (lastError ?: IllegalStateException("NON_JSON_OR_OLD_DEPLOY: Unable to establish JSON session with backend."))
+    }
+
+    private fun parseJsonOrThrow(raw: String, httpCode: Int, contentType: String?, finalUrl: HttpUrl, path: String): JSONObject {
+        checkPrivateLoginRedirect(finalUrl, raw)
+        if (looksLikeHtml(raw, contentType)) {
+            throw IllegalStateException(
+                "NON_JSON_OR_OLD_DEPLOY: Expected JSON from $path but received HTML (HTTP $httpCode, contentType=${contentType ?: "unknown"})."
+            )
+        }
+        if (raw.isBlank()) return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            throw IllegalStateException(
+                "NON_JSON_OR_OLD_DEPLOY: Invalid JSON returned from $path (HTTP $httpCode)."
+            )
+        }
+    }
+
+    private fun handleHttpError(responseCode: Int, parsed: JSONObject, path: String) {
+        if (responseCode == 401 || parsed.optString("code") == "SESSION_EXPIRED") {
+            securityManager.saveSessionToken(null)
+            throw IllegalStateException("SESSION_EXPIRED (401): Please sign in again to access $path.")
+        }
+        val code = parsed.optString("code").takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+        val msg = parsed.optString("error").ifBlank { "Request failed on $path (HTTP $responseCode)." }
+        throw IllegalStateException("$code$msg")
+    }
+
+    suspend fun checkBackendHealth(): JSONObject = withContext(Dispatchers.IO) {
+        ensureBackendCookieSession(force = true)
+        executeGetJson("/api/health", maxRetries = 2)
+    }
+
+    suspend fun getJson(path: String): JSONObject = withContext(Dispatchers.IO) {
         ensureBackendCookieSession()
+        executeGetJson(path, maxRetries = 2)
+    }
 
+    private fun executeGetJson(path: String, maxRetries: Int): JSONObject {
+        var lastError: Throwable? = null
+        for (attempt in 0..maxRetries) {
+            val reqBuilder = Request.Builder()
+                .url("$baseUrl$path")
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "com.ranai.assistant")
+                .get()
+            securityManager.getSessionToken()?.let { token ->
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
+            try {
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    val ct = response.header("content-type")
+                    if (attempt < maxRetries && looksLikeHtml(raw, ct)) {
+                        ensureBackendCookieSession(force = true)
+                        sleepBackoff(400L * (attempt + 1))
+                        continue
+                    }
+                    val parsed = parseJsonOrThrow(raw, response.code, ct, response.request.url, path)
+                    if (!response.isSuccessful) {
+                        if (attempt < maxRetries && response.code in listOf(502, 503, 504)) {
+                            sleepBackoff(600L * (attempt + 1))
+                            continue
+                        }
+                        handleHttpError(response.code, parsed, path)
+                    }
+                    return parsed
+                }
+            } catch (e: IOException) {
+                lastError = mapNetworkException(e, path)
+                if (attempt < maxRetries) {
+                    sleepBackoff(600L * (attempt + 1))
+                    continue
+                }
+                throw lastError
+            }
+        }
+        throw (lastError ?: IllegalStateException("Request failed on $path."))
+    }
+
+    suspend fun postJson(path: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        ensureBackendCookieSession()
+        executeMutateJson("POST", path, body, maxRetries = 1)
+    }
+
+    suspend fun patchJson(path: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        ensureBackendCookieSession()
+        executeMutateJson("PATCH", path, body, maxRetries = 1)
+    }
+
+    suspend fun deleteJson(path: String): JSONObject = withContext(Dispatchers.IO) {
+        ensureBackendCookieSession()
+        executeMutateJson("DELETE", path, null, maxRetries = 1)
+    }
+
+    private fun executeMutateJson(method: String, path: String, body: JSONObject?, maxRetries: Int): JSONObject {
+        var lastError: Throwable? = null
+        for (attempt in 0..maxRetries) {
+            val reqBuilder = Request.Builder()
+                .url("$baseUrl$path")
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "com.ranai.assistant")
+            when (method) {
+                "PATCH" -> reqBuilder.patch((body?.toString() ?: "{}").toRequestBody(jsonMediaType))
+                "DELETE" -> reqBuilder.delete(body?.toString()?.toRequestBody(jsonMediaType))
+                else -> reqBuilder.post((body?.toString() ?: "{}").toRequestBody(jsonMediaType))
+            }
+            securityManager.getSessionToken()?.let { token ->
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
+            try {
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    val ct = response.header("content-type")
+                    if (attempt < maxRetries && looksLikeHtml(raw, ct)) {
+                        ensureBackendCookieSession(force = true)
+                        sleepBackoff(400L * (attempt + 1))
+                        continue
+                    }
+                    val parsed = parseJsonOrThrow(raw, response.code, ct, response.request.url, path)
+                    if (!response.isSuccessful) {
+                        if (attempt < maxRetries && response.code in listOf(502, 503, 504)) {
+                            sleepBackoff(700L * (attempt + 1))
+                            continue
+                        }
+                        handleHttpError(response.code, parsed, path)
+                    }
+                    return parsed
+                }
+            } catch (e: IOException) {
+                lastError = mapNetworkException(e, path)
+                if (attempt < maxRetries && isTimeoutException(e)) {
+                    sleepBackoff(700L * (attempt + 1))
+                    continue
+                }
+                throw lastError
+            }
+        }
+        throw (lastError ?: IllegalStateException("Request failed on $path."))
+    }
+
+    suspend fun sendChatMessage(
+        conversationId: String?,
+        message: String,
+        language: RaniLanguage = RaniLanguage.HINDI
+    ): Pair<String?, String> = withContext(Dispatchers.IO) {
+        ensureBackendCookieSession()
+        executeChatStream(conversationId, message, language, allowRetry = true)
+    }
+
+    private fun executeChatStream(
+        conversationId: String?,
+        message: String,
+        language: RaniLanguage,
+        allowRetry: Boolean
+    ): Pair<String?, String> {
+        val (phoneDateTime, phoneTimeZone) = currentPhoneDateTimeInfo()
+        val payload = JSONObject().apply {
+            if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
+            put("message", message)
+            put("language", language.code)
+            put("webSearch", "auto")
+            put("clientDateTime", phoneDateTime)
+            put("clientTimeZone", phoneTimeZone)
+        }
         val reqBuilder = Request.Builder()
-            .url("$baseUrl$path")
-            .header("Accept", "application/json")
+            .url("$baseUrl/api/chat/stream")
+            .header("Accept", "text/event-stream, application/json")
             .header("X-Requested-With", "com.ranai.assistant")
-            .post(body.toString().toRequestBody("application/json".toMediaTypeOrNull()))
-
+            .post(payload.toString().toRequestBody(jsonMediaType))
         securityManager.getSessionToken()?.let { token ->
             reqBuilder.header("Authorization", "Bearer $token")
         }
 
-        okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful && !allowRetry && response.code == 401) {
-                return executePostJson(path, body, allowRetry = false)
-            }
-
-            val raw = response.body?.string().orEmpty()
-            val contentType = response.header("Content-Type")
-
-            if (isHtmlLike(raw, contentType) && response.request.url.toString().contains("/api/login")) {
-                throw IllegalStateException("Server returned HTML instead of JSON for login response. Please check backend configuration.")
-            }
-
-            return parseJsonOrThrow(raw, response.code, response.request.url.toString())
-        }
-    }
-
-    private fun isHtmlLike(raw: String, contentType: String?): Boolean {
-        if (!contentType.isNullOrBlank() && !contentType.contains("json", ignoreCase = true)) {
-            return true
-        }
-
-        val trimmed = raw.trim()
-        return trimmed.startsWith("<!DOCTYPE", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)
-    }
-
-    private suspend fun executeAndParseJson(request: Request): JSONObject {
-        ensureBackendCookieSession()
-
-        val token = securityManager.getSessionToken()
-        val interceptedRequest = if (!token.isNullOrBlank()) {
-            request.newBuilder()
-                .header("Authorization", "Bearer $token")
-                .build()
-        } else {
-            request
-        }
-
-        val response = okHttpClient.newCall(interceptedRequest).execute()
-        val raw = response.use { it.body?.string() }.orEmpty()
-        val contentType = response.header("Content-Type")
-
-        if (isHtmlLike(raw, contentType)) {
-            throw IllegalStateException("Received HTML instead of JSON for URL: ${interceptedRequest.url}. Please check backend configuration.\nReceived content: $raw")
-        }
-
-        return parseJsonOrThrow(raw, response.code, interceptedRequest.url.toString())
-    }
-
-    private fun parseJsonOrThrow(raw: String, httpCode: Int, url: String): JSONObject {
+        val reply = StringBuilder()
+        var resolvedConvId = conversationId
         try {
-            if (raw.isBlank()) {
-                throw IllegalStateException("Server returned empty JSON string for URL: $url")
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val ct = response.header("content-type")
+                if (!response.isSuccessful) {
+                    val rawErr = response.body?.string().orEmpty()
+                    if (allowRetry && looksLikeHtml(rawErr, ct)) {
+                        ensureBackendCookieSession(force = true)
+                        return executeChatStream(conversationId, message, language, allowRetry = false)
+                    }
+                    val parsed = parseJsonOrThrow(rawErr, response.code, ct, response.request.url, "/api/chat/stream")
+                    handleHttpError(response.code, parsed, "/api/chat/stream")
+                }
+                if (looksLikeHtml("", ct)) {
+                    if (allowRetry) {
+                        ensureBackendCookieSession(force = true)
+                        return executeChatStream(conversationId, message, language, allowRetry = false)
+                    }
+                    throw IllegalStateException("NON_JSON_OR_OLD_DEPLOY: /api/chat/stream returned HTML.")
+                }
+
+                val source = response.body?.source() ?: return@use
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) continue
+                    if (looksLikeHtml(trimmed, null)) {
+                        if (allowRetry && reply.isEmpty()) {
+                            ensureBackendCookieSession(force = true)
+                            return executeChatStream(conversationId, message, language, allowRetry = false)
+                        }
+                        throw IllegalStateException("NON_JSON_OR_OLD_DEPLOY: Invalid HTML chunk received during stream.")
+                    }
+                    if (trimmed.startsWith("data:")) {
+                        val jsonStr = trimmed.removePrefix("data:").trim()
+                        if (jsonStr.isEmpty()) continue
+                        val data = try {
+                            JSONObject(jsonStr)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        when (data.optString("type")) {
+                            "meta" -> {
+                                val cid = data.optString("conversationId")
+                                if (cid.isNotBlank()) resolvedConvId = cid
+                            }
+                            "delta" -> reply.append(data.optString("text"))
+                            "error" -> throw IllegalStateException(
+                                data.optString("message").ifBlank { "Chat stream returned an error." }
+                            )
+                        }
+                    }
+                }
             }
-            return JSONObject(raw)
-        } catch (e: Exception) {
-            throw IllegalStateException("Server response is not valid JSON. HTTP $httpCode, URL: $url\nResponse: $raw", e)
+        } catch (e: IOException) {
+            if (allowRetry && isTimeoutException(e) && reply.isEmpty()) {
+                sleepBackoff(600L)
+                return executeChatStream(conversationId, message, language, allowRetry = false)
+            }
+            throw mapNetworkException(e, "/api/chat/stream")
         }
+        if (reply.isBlank()) {
+            throw IllegalStateException("EMPTY_RESPONSE: Server returned an empty chat reply.")
+        }
+        return resolvedConvId to reply.toString()
+    }
+
+    // --- Auth & Session ---
+    suspend fun validateSession(): JSONObject = getJson("/api/auth/me")
+
+    // --- Conversations & Sync ---
+    suspend fun getConversations(): JSONObject = getJson("/api/conversations")
+    suspend fun getConversation(id: String): JSONObject = getJson("/api/conversations/${URLEncoder.encode(id, "UTF-8")}")
+    suspend fun deleteConversation(id: String): JSONObject = deleteJson("/api/conversations/${URLEncoder.encode(id, "UTF-8")}")
+    suspend fun syncConversations(conversations: JSONArray): JSONObject =
+        postJson("/api/conversations/sync", JSONObject().put("conversations", conversations))
+
+    // --- Main Long-Term Memory & Bidirectional Sync ---
+    suspend fun getMemories(): JSONObject = getJson("/api/memory")
+    suspend fun saveMemory(
+        key: String,
+        value: String,
+        category: String = "preference",
+        approved: Boolean = true,
+        id: String? = null
+    ): JSONObject = postJson(
+        "/api/memory",
+        JSONObject().apply {
+            if (!id.isNullOrBlank()) put("id", id)
+            put("key", key)
+            put("value", value)
+            put("category", category)
+            put("approved", approved)
+        }
+    )
+
+    suspend fun updateMemory(
+        id: String,
+        key: String? = null,
+        value: String? = null,
+        category: String? = null,
+        approved: Boolean? = null
+    ): JSONObject = patchJson(
+        "/api/memory/${URLEncoder.encode(id, "UTF-8")}",
+        JSONObject().apply {
+            if (key != null) put("key", key)
+            if (value != null) put("value", value)
+            if (category != null) put("category", category)
+            if (approved != null) put("approved", approved)
+        }
+    )
+
+    suspend fun deleteMemory(id: String): JSONObject =
+        deleteJson("/api/memory/${URLEncoder.encode(id, "UTF-8")}")
+
+    suspend fun syncMemories(memories: JSONArray): JSONObject =
+        postJson("/api/memory/sync", JSONObject().put("memories", memories))
+
+    // --- Command Centre, Master Mind & Big Rani <-> Chhoti Rani Sync ---
+    suspend fun getCommandCentreStatus(): JSONObject = getJson("/api/command-centre/status")
+    suspend fun verifyCommandCentre(includeLiveLlm: Boolean = true): JSONObject =
+        postJson("/api/command-centre/verify", JSONObject().put("includeLiveLlm", includeLiveLlm))
+
+    suspend fun getMasterMindStatus(): JSONObject = getJson("/api/mastermind/status")
+    suspend fun getMasterMindDashboard(): JSONObject = getJson("/api/mastermind/dashboard")
+    suspend fun orchestrateMasterMind(task: String, confirmed: Boolean = false): JSONObject =
+        postJson(
+            "/api/mastermind/orchestrate",
+            JSONObject().put("task", task).put("confirmed", confirmed)
+        )
+
+    suspend fun getCollectiveStatus(): JSONObject = getJson("/api/mastermind/collective/status")
+    suspend fun runCollectivePipeline(
+        message: String,
+        conversationId: String? = null,
+        generateReply: Boolean = true
+    ): JSONObject = postJson(
+        "/api/mastermind/collective/pipeline",
+        JSONObject().apply {
+            put("message", message)
+            put("client", "android_apk")
+            put("generateReply", generateReply)
+            if (!conversationId.isNullOrBlank()) put("conversationId", conversationId)
+        }
+    )
+
+    suspend fun sendRemoteHeartbeat(deviceLabel: String = "Chhoti Rani Android"): JSONObject =
+        postJson(
+            "/api/mastermind/remote/heartbeat",
+            JSONObject().put("client", "android_apk").put("deviceLabel", deviceLabel)
+        )
+
+    suspend fun submitRemoteOrder(order: String, confirmed: Boolean = false): JSONObject =
+        postJson(
+            "/api/mastermind/remote/order",
+            JSONObject()
+                .put("order", order)
+                .put("originClient", "android_apk")
+                .put("confirmed", confirmed)
+        )
+
+    // --- Reminders & Integrations ---
+    suspend fun getReminders(): JSONObject = getJson("/api/reminders")
+    suspend fun createReminder(title: String, dueDate: String, dueTime: String): JSONObject =
+        postJson("/api/reminders", JSONObject().put("title", title).put("dueDate", dueDate).put("dueTime", dueTime))
+
+    suspend fun getIntegrations(): JSONObject = getJson("/api/integrations")
+    suspend fun connectIntegration(id: String, oauthAccessToken: String? = null): JSONObject =
+        postJson("/api/integrations/connect", JSONObject().apply {
+            put("id", id)
+            if (!oauthAccessToken.isNullOrBlank()) put("oauthAccessToken", oauthAccessToken)
+        })
+
+    // --- Vision, Voice & Search ---
+    suspend fun analyzeImage(
+        imageDataUrl: String,
+        prompt: String,
+        mode: String = "understand",
+        language: RaniLanguage = RaniLanguage.HINDI
+    ): JSONObject {
+        val (phoneDateTime, phoneTimeZone) = currentPhoneDateTimeInfo()
+        return postJson(
+            "/api/vision/analyze",
+            JSONObject()
+                .put("imageDataUrl", imageDataUrl)
+                .put("prompt", prompt)
+                .put("mode", mode)
+                .put("language", language.code)
+                .put("clientDateTime", phoneDateTime)
+                .put("clientTimeZone", phoneTimeZone)
+        )
+    }
+
+    suspend fun transcribeAudio(audioBase64: String, mimeType: String, language: RaniLanguage = RaniLanguage.HINDI): JSONObject =
+        postJson(
+            "/api/voice/transcribe",
+            JSONObject()
+                .put("audioBase64", audioBase64)
+                .put("mimeType", mimeType)
+                .put("preferredLanguage", language.code)
+        )
+
+    suspend fun synthesizeSpeech(text: String, language: String = "hi"): JSONObject =
+        postJson("/api/voice/tts", JSONObject().put("text", text).put("language", language))
+
+    suspend fun searchGoogle(query: String): JSONObject = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        getJson("/api/search?q=$encoded")
+    }
+
+    suspend fun openLiveVoiceWebSocket(
+        listener: WebSocketListener,
+        language: RaniLanguage = RaniLanguage.HINDI
+    ): WebSocket = withContext(Dispatchers.IO) {
+        ensureBackendCookieSession()
+        val token = securityManager.getSessionToken().orEmpty()
+        if (token.isBlank()) {
+            throw IllegalStateException("SESSION_EXPIRED (401): Sign in required for Live Voice Call.")
+        }
+        val (phoneDateTime, phoneTimeZone) = currentPhoneDateTimeInfo()
+        val encDateTime = URLEncoder.encode(phoneDateTime, "UTF-8")
+        val encTimeZone = URLEncoder.encode(phoneTimeZone, "UTF-8")
+        val encLang = URLEncoder.encode(language.code, "UTF-8")
+        val wsBase = baseUrl.replace("https://", "wss://").replace("http://", "ws://")
+        val request = Request.Builder()
+            .url("$wsBase/ws/live?token=$token&language=$encLang&clientDateTime=$encDateTime&clientTimeZone=$encTimeZone")
+            .header("X-Requested-With", "com.ranai.assistant")
+            .build()
+        client.newWebSocket(request, listener)
     }
 }

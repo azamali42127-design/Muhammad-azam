@@ -103,118 +103,35 @@ export function AuthScreens({ screen, onNavigate, onAuthenticated }: AuthScreens
     }
   };
 
-  if (screen === 'splash') {
+  if (screen === 'splash' || screen === 'welcome') {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center px-6 bg-slate-950 text-slate-100 relative overflow-hidden">
         <img
           src={RANI_BACKDROP_PATH}
-          alt="RANI AI Studio Backdrop"
+          alt="RANI AI"
           referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-25"
+          className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none"
         />
-        <div className="relative z-10 flex flex-col items-center text-center max-w-md">
-          <RaniAvatar state="idle" size="xl" />
-          <h1 className="mt-6 text-4xl font-bold tracking-tight text-white">RANI AI</h1>
-          <p className="mt-2 text-sm text-slate-300">MASTER MIND Personal Assistant System</p>
-          <p className="mt-4 font-urdu text-base text-amber-300">خوش آمدید — رانی آپ کی مدد کے لیے تیار ہے</p>
-          <button
-            onClick={() => onNavigate('welcome')}
-            className="mt-8 min-h-[44px] px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition-colors"
-          >
-            Continue
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (screen === 'welcome') {
-    return (
-      <div className="min-h-screen grid lg:grid-cols-2 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-        <div className="relative hidden lg:flex flex-col justify-between p-12 bg-slate-900 text-white overflow-hidden">
-          <img
-            src={RANI_BACKDROP_PATH}
-            alt="RANI Studio"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-35"
-          />
-          <div className="relative z-10">
-            <span className="text-lg font-bold tracking-tight">RANI AI</span>
-          </div>
-          <div className="relative z-10 max-w-lg space-y-5">
+        <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full space-y-8">
+          <div className="flex flex-col items-center space-y-4">
+            <h1 className="text-4xl font-bold tracking-tight text-white">RANI AI</h1>
             <RaniAvatar state="idle" size="lg" />
-            <h2 className="text-4xl font-bold leading-tight text-balance">
-              Thoughtful multilingual assistance, built around your voice and consent.
-            </h2>
-            <p className="text-slate-300 text-base leading-relaxed">
-              Communicate naturally in Urdu, Roman Urdu, Hindi, or English. Analyze documents and photos, manage reminders, and coordinate tasks through MASTER MIND.
-            </p>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-              <span>Urdu RTL</span>
-              <span aria-hidden="true">·</span>
-              <span>Roman Urdu</span>
-              <span aria-hidden="true">·</span>
-              <span>Hindi</span>
-              <span aria-hidden="true">·</span>
-              <span>English</span>
-              <span aria-hidden="true">·</span>
-              <span>Live Voice Call</span>
-            </div>
           </div>
-          <div className="relative z-10 text-xs text-slate-400">
-            RANI AI · Native Android Kotlin &amp; Full-Stack Edition
-          </div>
-        </div>
 
-        <div className="flex flex-col justify-center px-6 py-12 sm:px-12 lg:px-16">
-          <div className="w-full max-w-md mx-auto space-y-8">
-            <div className="flex flex-col items-center lg:items-start text-center lg:text-left">
-              <div className="lg:hidden mb-5">
-                <RaniAvatar state="idle" size="lg" />
-              </div>
-              <h1 className="text-3xl font-bold tracking-tight">Welcome to RANI AI</h1>
-              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-                Assalamu Alaikum / Namaste — Choose how you would like to begin.
-              </p>
+          {error && (
+            <div className="w-full p-3.5 rounded-xl bg-red-950/60 border border-red-800 text-sm text-red-200">
+              {error}
             </div>
+          )}
 
-            {error && (
-              <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
-                {error}
-              </div>
-            )}
-
-            <div className="space-y-3">
-              <button
-                onClick={() => onNavigate('login')}
-                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm flex items-center justify-between transition-colors"
-              >
-                <span>Sign In to Your Account</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={() => onNavigate('register')}
-                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 text-slate-900 dark:text-slate-100 font-medium text-sm flex items-center justify-between transition-colors"
-              >
-                <span>Create New RANI Account</span>
-                <UserPlus className="w-4 h-4 text-slate-500" />
-              </button>
-
-              <button
-                onClick={handleGuestEntry}
-                disabled={loading}
-                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-slate-100 dark:bg-slate-900/60 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium text-sm transition-colors disabled:opacity-60"
-              >
-                {loading ? 'Starting Session...' : 'Continue as Guest'}
-              </button>
-            </div>
-
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
-              <p>Consent-first memory: RANI only saves personal details you approve.</p>
-              <p>Server-secured AI requests: API credentials stay protected on the backend.</p>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('login')}
+            className="w-full min-h-[56px] px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-base flex items-center justify-center gap-2.5 shadow-xl shadow-emerald-950/40 transition-colors"
+          >
+            <span>Login / Sign in</span>
+            <ArrowRight className="w-5 h-5" />
+          </button>
         </div>
       </div>
     );
@@ -357,6 +274,14 @@ export function AuthScreens({ screen, onNavigate, onAuthenticated }: AuthScreens
               className="hover:text-indigo-600 dark:hover:text-indigo-400 min-h-[36px]"
             >
               Create Account
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleGuestEntry()}
+              disabled={loading}
+              className="hover:text-emerald-600 dark:hover:text-emerald-400 min-h-[36px]"
+            >
+              Continue as Guest
             </button>
             <button
               type="button"

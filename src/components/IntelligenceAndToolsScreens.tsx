@@ -10,20 +10,36 @@ import {
   CloudRain,
   Compass,
   Cpu,
+  Download,
+  ExternalLink,
+  Globe,
   History,
   Mail,
   MapPin,
   MessageSquare,
+  Pause,
   Pencil,
+  Play,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
   Smartphone,
   Trash2,
+  Volume2,
   Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../api';
+import { addLocalMemory, deleteLocalMemory, syncServerMemoriesToLocal } from '../memoryStorage';
+import { PWAInstallButton } from './PWAInstallButton';
+import { BrowserAgentsPanel } from './BrowserAgentsPanel';
+import { DailyReportPanel } from './DailyReportPanel';
+import { MasterMindControllerCard } from './MasterMindControllerCard';
+import { AdvancedIntelligencePanel } from './AdvancedIntelligencePanel';
+import { CollectiveMemoryPanel } from './CollectiveMemoryPanel';
+import { CommandCentreVerifyCard } from './CommandCentreVerifyCard';
+import { VoiceRemoteControlCard } from './VoiceRemoteControlCard';
 import {
   AgentExecutionLog,
   Conversation,
@@ -31,7 +47,9 @@ import {
   MemoryItem,
   ReminderItem,
   ScreenId,
+  UserLocationContext,
   UserProfile,
+  WebsiteMonitorItem,
 } from '../types';
 
 interface IntelligenceAndToolsScreensProps {
@@ -45,12 +63,17 @@ interface IntelligenceAndToolsScreensProps {
     | 'integrations'
     | 'location'
     | 'weather'
+    | 'website_monitor'
     | 'reminders'
     | 'task_manager'
     | 'notifications';
   user: UserProfile;
   conversations: Conversation[];
   reminders: ReminderItem[];
+  userLocation?: UserLocationContext | null;
+  onLocationUpdate?: (loc: UserLocationContext) => void;
+  onSpeakAlert?: (text: string) => void;
+  onRefreshMonitors?: () => Promise<void>;
   onRefreshConversations: () => Promise<void>;
   onOpenConversation: (conv: Conversation) => void;
   onDeleteConversation: (id: string) => Promise<void>;
@@ -64,6 +87,10 @@ export function IntelligenceAndToolsScreens({
   user,
   conversations,
   reminders,
+  userLocation,
+  onLocationUpdate,
+  onSpeakAlert,
+  onRefreshMonitors,
   onRefreshConversations,
   onOpenConversation,
   onDeleteConversation,
@@ -88,9 +115,10 @@ export function IntelligenceAndToolsScreens({
 
   // Master Mind & Agents
   const [modules, setModules] = useState<Array<{ id: string; name: string; status: string }>>([]);
-  const [agents, setAgents] = useState<Array<{ name: string; role: string; requiresConsentForSensitive: boolean }>>([]);
+  const [agents, setAgents] = useState<Array<{ name: string; role: string; requiresConsentForSensitive: boolean; systemPrompt?: string }>>([]);
   const [agentLogs, setAgentLogs] = useState<AgentExecutionLog[]>([]);
   const [selectedAgent, setSelectedAgent] = useState('Research Agent');
+  const [agentPrompt, setAgentPrompt] = useState('');
   const [agentTask, setAgentTask] = useState('');
   const [agentConsent, setAgentConsent] = useState(false);
   const [agentResult, setAgentResult] = useState('');
@@ -122,7 +150,9 @@ export function IntelligenceAndToolsScreens({
   const [gmailDraft, setGmailDraft] = useState('');
 
   // Location & Weather
-  const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [coords, setCoords] = useState<{ lat: number; lon: number; placeName?: string } | null>(
+    userLocation ? { lat: userLocation.lat, lon: userLocation.lon, placeName: userLocation.placeName } : null,
+  );
   const [cityInput, setCityInput] = useState('Lahore');
   const [weatherData, setWeatherData] = useState<{
     locationLabel: string;
@@ -151,6 +181,19 @@ export function IntelligenceAndToolsScreens({
   const [remRepeat, setRemRepeat] = useState<ReminderItem['repeat']>('none');
   const [taskFilter, setTaskFilter] = useState<'all' | 'active' | 'completed'>('all');
 
+  // Website Monitors
+  const [monitors, setMonitors] = useState<WebsiteMonitorItem[]>([]);
+  const [monUrl, setMonUrl] = useState('');
+  const [monLabel, setMonLabel] = useState('');
+  const [monInterval, setMonInterval] = useState<number>(3);
+  const [checkingMonitorId, setCheckingMonitorId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (userLocation) {
+      setCoords({ lat: userLocation.lat, lon: userLocation.lon, placeName: userLocation.placeName });
+    }
+  }, [userLocation]);
+
   useEffect(() => {
     setError(null);
     setInfo(null);
@@ -158,13 +201,27 @@ export function IntelligenceAndToolsScreens({
     if (screen === 'master_mind' || screen === 'agent_manager') void loadMasterMind();
     if (screen === 'mobile_connection') void runDeviceDiagnostics();
     if (screen === 'integrations' || screen === 'gmail_connection') void loadIntegrations();
-    if (screen === 'weather' && !weatherData) void fetchWeatherByCity(cityInput);
+    if (screen === 'website_monitor') {
+      void loadMonitors();
+      const timer = setInterval(() => {
+        void loadMonitors();
+      }, 15000);
+      return () => clearInterval(timer);
+    }
+    if (screen === 'weather' && !weatherData) {
+      if (userLocation) {
+        void fetchWeatherByCoords(userLocation.lat, userLocation.lon);
+      } else {
+        void fetchWeatherByCity(cityInput);
+      }
+    }
   }, [screen]);
 
   const loadMemories = async () => {
     try {
       const res = await apiFetch<{ memories: MemoryItem[] }>('/api/memory');
       setMemories(res.memories);
+      syncServerMemoriesToLocal(res.memories);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load memory.');
     }
@@ -179,6 +236,13 @@ export function IntelligenceAndToolsScreens({
         body: JSON.stringify({ key: memKey, value: memVal, category: memCat, approved: true }),
       });
       setMemories((prev) => [res.memory, ...prev]);
+      addLocalMemory(`${res.memory.key}: ${res.memory.value}`, {
+        key: res.memory.key,
+        value: res.memory.value,
+        category: res.memory.category,
+        serverId: res.memory.id,
+        createdAt: res.memory.createdAt,
+      });
       setMemKey('');
       setMemVal('');
       setInfo('User-approved memory saved.');
@@ -194,6 +258,17 @@ export function IntelligenceAndToolsScreens({
         body: JSON.stringify({ approved: !m.approved }),
       });
       setMemories((prev) => prev.map((item) => (item.id === m.id ? res.memory : item)));
+      if (!res.memory.approved) {
+        deleteLocalMemory(res.memory.id);
+      } else {
+        addLocalMemory(`${res.memory.key}: ${res.memory.value}`, {
+          key: res.memory.key,
+          value: res.memory.value,
+          category: res.memory.category,
+          serverId: res.memory.id,
+          createdAt: res.memory.createdAt,
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update memory.');
     }
@@ -201,6 +276,7 @@ export function IntelligenceAndToolsScreens({
 
   const removeMemory = async (id: string) => {
     await apiFetch(`/api/memory/${id}`, { method: 'DELETE' });
+    deleteLocalMemory(id);
     setMemories((prev) => prev.filter((m) => m.id !== id));
   };
 
@@ -208,12 +284,16 @@ export function IntelligenceAndToolsScreens({
     try {
       const res = await apiFetch<{
         modules: Array<{ id: string; name: string; status: string }>;
-        agents: Array<{ name: string; role: string; requiresConsentForSensitive: boolean }>;
+        agents: Array<{ name: string; role: string; requiresConsentForSensitive: boolean; systemPrompt?: string }>;
         logs: AgentExecutionLog[];
       }>('/api/mastermind/status');
       setModules(res.modules);
       setAgents(res.agents);
       setAgentLogs(res.logs);
+      const current = res.agents.find((a) => a.name === selectedAgent) ?? res.agents[0];
+      if (current?.systemPrompt) {
+        setAgentPrompt((prev) => prev || current.systemPrompt || '');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load MASTER MIND status.');
     }
@@ -227,7 +307,12 @@ export function IntelligenceAndToolsScreens({
     try {
       const res = await apiFetch<{ result: string; log: AgentExecutionLog }>('/api/mastermind/execute', {
         method: 'POST',
-        body: JSON.stringify({ agent: selectedAgent, task: agentTask, authorized: agentConsent }),
+        body: JSON.stringify({
+          agent: selectedAgent,
+          task: agentTask,
+          authorized: agentConsent,
+          ...(agentPrompt.trim() ? { customPrompt: agentPrompt.trim() } : {}),
+        }),
       });
       setAgentResult(res.result);
       setAgentLogs((prev) => [res.log, ...prev]);
@@ -341,14 +426,24 @@ export function IntelligenceAndToolsScreens({
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const next = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-        setCoords(next);
-        void fetchWeatherByCoords(next.lat, next.lon);
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        let placeName: string | undefined;
+        try {
+          const rev = await apiFetch<{ placeName: string | null }>(`/api/location/reverse?lat=${lat}&lon=${lon}`);
+          placeName = rev.placeName ?? undefined;
+        } catch {
+          // Coordinates still usable
+        }
+        setCoords({ lat, lon, placeName });
+        onLocationUpdate?.({ lat, lon, placeName, updatedAt: new Date().toISOString() });
+        void fetchWeatherByCoords(lat, lon);
       },
       () => {
-        setError('Location permission denied or GPS unavailable.');
+        setError('Location permission denied or GPS unavailable. لوکیشن کی اجازت بند ہے یا GPS دستیاب نہیں، نیچے شہر کا نام لکھ کر موسم دیکھیں۔');
       },
+      { enableHighAccuracy: true, timeout: 10000 },
     );
   };
 
@@ -414,6 +509,97 @@ export function IntelligenceAndToolsScreens({
   const deleteRem = async (id: string) => {
     await apiFetch(`/api/reminders/${id}`, { method: 'DELETE' });
     await onRefreshReminders();
+  };
+
+  const loadMonitors = async () => {
+    try {
+      const res = await apiFetch<{ monitors: WebsiteMonitorItem[] }>('/api/monitors');
+      setMonitors(res.monitors);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load website monitors.');
+    }
+  };
+
+  const addMonitor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!monUrl.trim()) return;
+    setLoading(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const res = await apiFetch<{ monitor: WebsiteMonitorItem }>('/api/monitors', {
+        method: 'POST',
+        body: JSON.stringify({
+          url: monUrl.trim(),
+          label: monLabel.trim() || undefined,
+          intervalMinutes: monInterval,
+        }),
+      });
+      setMonitors((prev) => [res.monitor, ...prev]);
+      setMonUrl('');
+      setMonLabel('');
+      setInfo(`Monitoring started for ${res.monitor.label} every ${res.monitor.intervalMinutes} min.`);
+      if (onRefreshMonitors) await onRefreshMonitors();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start website monitor.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const checkMonitorNow = async (m: WebsiteMonitorItem) => {
+    setCheckingMonitorId(m.id);
+    setError(null);
+    setInfo(null);
+    try {
+      const res = await apiFetch<{ monitor: WebsiteMonitorItem }>(`/api/monitors/${m.id}/check`, {
+        method: 'POST',
+      });
+      setMonitors((prev) => prev.map((item) => (item.id === m.id ? res.monitor : item)));
+      if (res.monitor.lastStatus === 'changed') {
+        setInfo(`Change detected on ${res.monitor.label}!`);
+        onSpeakAlert?.(`Update detected on ${res.monitor.label}. ${res.monitor.changeSummary || ''}`);
+      } else if (res.monitor.lastStatus === 'error') {
+        setError(res.monitor.lastError || `Could not reach ${res.monitor.label}.`);
+      } else {
+        setInfo(`No changes yet on ${res.monitor.label}.`);
+      }
+      if (onRefreshMonitors) await onRefreshMonitors();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Website check failed.');
+    } finally {
+      setCheckingMonitorId(null);
+    }
+  };
+
+  const toggleMonitorActive = async (m: WebsiteMonitorItem) => {
+    try {
+      const res = await apiFetch<{ monitor: WebsiteMonitorItem }>(`/api/monitors/${m.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: !m.active }),
+      });
+      setMonitors((prev) => prev.map((item) => (item.id === m.id ? res.monitor : item)));
+      if (onRefreshMonitors) await onRefreshMonitors();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update monitor.');
+    }
+  };
+
+  const clearMonitorUnread = async (m: WebsiteMonitorItem) => {
+    try {
+      const res = await apiFetch<{ monitor: WebsiteMonitorItem }>(`/api/monitors/${m.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ unreadChange: false }),
+      });
+      setMonitors((prev) => prev.map((item) => (item.id === m.id ? res.monitor : item)));
+      if (onRefreshMonitors) await onRefreshMonitors();
+    } catch {}
+  };
+
+  const removeMonitor = async (id: string) => {
+    await apiFetch(`/api/monitors/${id}`, { method: 'DELETE' });
+    setMonitors((prev) => prev.filter((m) => m.id !== id));
+    if (onRefreshMonitors) await onRefreshMonitors();
   };
 
   if (screen === 'memory') {
@@ -634,7 +820,7 @@ export function IntelligenceAndToolsScreens({
           <div>
             <h1 className="text-2xl font-bold tracking-tight">MASTER MIND Central Brain</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              14 coordinated intelligence, language, voice, security, and recovery engines.
+              {modules.length || 17} coordinated engines including Browser Use, Playwright &amp; Skyvern (wake-on-need · Big Rani only).
             </p>
           </div>
           <button
@@ -649,16 +835,25 @@ export function IntelligenceAndToolsScreens({
           {modules.map((mod, i) => (
             <div
               key={mod.id}
-              className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between"
+              className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-2"
             >
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs text-slate-400 tabular-nums">{String(i + 1).padStart(2, '0')}</p>
-                <p className="text-sm font-semibold mt-0.5">{mod.name}</p>
+                <p className="text-sm font-semibold mt-0.5 truncate">{mod.name}</p>
+                <p className="text-[11px] capitalize text-emerald-600 dark:text-emerald-400 mt-0.5">{mod.status}</p>
               </div>
               <Cpu className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
             </div>
           ))}
         </div>
+
+        <CommandCentreVerifyCard />
+        <MasterMindControllerCard />
+        <AdvancedIntelligencePanel />
+        <CollectiveMemoryPanel onSpeak={onSpeakAlert} />
+        <VoiceRemoteControlCard />
+        <BrowserAgentsPanel />
+        <DailyReportPanel />
 
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3">
           <h2 className="text-lg font-semibold">Recent Execution History</h2>
@@ -715,7 +910,10 @@ export function IntelligenceAndToolsScreens({
                 <button
                   type="button"
                   key={ag.name}
-                  onClick={() => setSelectedAgent(ag.name)}
+                  onClick={() => {
+                    setSelectedAgent(ag.name);
+                    setAgentPrompt(ag.systemPrompt ?? '');
+                  }}
                   className={`p-3 rounded-xl border text-left text-xs transition-colors ${
                     selectedAgent === ag.name
                       ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/50'
@@ -731,12 +929,45 @@ export function IntelligenceAndToolsScreens({
               ))}
             </div>
 
+            {(selectedAgent === 'Research Agent' ||
+              selectedAgent === 'Competitor Analyst Agent' ||
+              selectedAgent === 'Video Scriptwriter Agent' ||
+              selectedAgent === 'Video Editor Agent' ||
+              selectedAgent === 'Auto Upload Agent' ||
+              Boolean(activeAgentObj?.systemPrompt) ||
+              Boolean(agentPrompt.trim())) && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-500">
+                  {selectedAgent} System Prompt
+                </label>
+                <textarea
+                  rows={3}
+                  value={agentPrompt}
+                  onChange={(e) => setAgentPrompt(e.target.value)}
+                  placeholder={`Enter system prompt for ${selectedAgent}...`}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300"
+                />
+              </div>
+            )}
+
             <textarea
               rows={3}
               required
               value={agentTask}
               onChange={(e) => setAgentTask(e.target.value)}
-              placeholder={`Give a task to ${selectedAgent}...`}
+              placeholder={
+                selectedAgent === 'Research Agent'
+                  ? 'Describe your niche (e.g., Modest fashion in Pakistan, AI tools, street food)...'
+                  : selectedAgent === 'Competitor Analyst Agent'
+                    ? 'Enter competitor names, channels, or niche to analyze their hooks, formats, and engagement...'
+                    : selectedAgent === 'Video Scriptwriter Agent'
+                      ? 'Share your topic, research, or competitor insights to craft a viral video script with visuals & audio...'
+                      : selectedAgent === 'Video Editor Agent'
+                        ? 'Paste your script & visual outline to assemble the editing timeline, sound effects, music cues, and dynamic captions...'
+                        : selectedAgent === 'Auto Upload Agent'
+                          ? 'Enter approved video details, target platforms (TikTok, Shorts, Reels), and desired publish schedule...'
+                          : `Give a task to ${selectedAgent}...`
+              }
               className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
             />
 
@@ -819,19 +1050,51 @@ export function IntelligenceAndToolsScreens({
           ))}
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold">Native Android Kotlin &amp; APK Package</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Download the complete Kotlin Jetpack Compose Android Studio project to build and install the native APK.
-            </p>
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <h2 className="text-base font-semibold">Mobile APK &amp; Complete Source Code Package</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                آپ کی Android ایپ کی فائل <strong>RANI-AI.apk</strong> تیار کر کے <code>/apk/RANI-AI.apk</code> میں محفوظ کر دی گئی ہے۔ نیچے دیے گئے سبز بٹن پر کلک کر کے براہِ راست APK ڈاؤن لوڈ اور موبائل میں انسٹال کریں، یا مکمل سورس کوڈ ZIP حاصل کریں۔
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <a
+                href="/api/android/download-apk?v=2.0.6"
+                download="RANI-AI-v2.0.6.apk"
+                className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 shadow-sm"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download RANI-AI-v2.0.6.apk</span>
+              </a>
+              <PWAInstallButton />
+              <a
+                href="/api/android/download-zip"
+                download="RANI-AI-Android-APK-Source.zip"
+                className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium inline-flex items-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Android APK Project (.zip)</span>
+              </a>
+              <a
+                href="/api/source/download-zip"
+                download="RANI-AI-Complete-Source-Code.zip"
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium inline-flex items-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download All App Files (.zip)</span>
+              </a>
+            </div>
           </div>
-          <a
-            href="/api/android/download-zip"
-            className="min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center"
-          >
-            Download Android Project (.zip)
-          </a>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+            <div className="font-semibold text-slate-800 dark:text-slate-100">
+              تیار APK اور سورس کوڈ فائلیں کہاں پڑی ہیں:
+            </div>
+            <p>1. تیار شدہ Android APK فائل <strong>/apk/RANI-AI.apk</strong> میں موجود ہے (اور <code>app/build/outputs/apk/debug/app-debug.apk</code> میں بھی)۔</p>
+            <p>2. Android WebView APK پروجیکٹ <strong>/app/</strong> میں اور Native Kotlin پروجیکٹ <strong>/android-app/</strong> میں موجود ہے۔</p>
+            <p>3. دوبارہ APK بنانے کے لیے <code>bash ./apk/build-apk.sh</code> یا <strong>/.github/workflows/build-apk.yml</strong> استعمال کیا جا سکتا ہے۔</p>
+          </div>
         </div>
       </div>
     );
@@ -1061,10 +1324,16 @@ export function IntelligenceAndToolsScreens({
               <div>
                 <div className="text-sm font-semibold">
                   {coords
-                    ? `Lat ${coords.lat.toFixed(4)}, Lon ${coords.lon.toFixed(4)}`
+                    ? coords.placeName
+                      ? `${coords.placeName} (${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)})`
+                      : `Lat ${coords.lat.toFixed(4)}, Lon ${coords.lon.toFixed(4)}`
                     : 'Location not requested yet'}
                 </div>
-                <div className="text-xs text-slate-500">Tap below to grant one-time GPS access.</div>
+                <div className="text-xs text-slate-500">
+                  {coords
+                    ? 'Synced with RANI Chat & Live Call context.'
+                    : 'Tap below to grant GPS access and sync with RANI.'}
+                </div>
               </div>
             </div>
             <button
@@ -1125,21 +1394,38 @@ export function IntelligenceAndToolsScreens({
             e.preventDefault();
             void fetchWeatherByCity(cityInput);
           }}
-          className="flex gap-2"
+          className="space-y-2.5"
         >
-          <input
-            value={cityInput}
-            onChange={(e) => setCityInput(e.target.value)}
-            placeholder="Enter city (e.g. Lahore, Karachi, Delhi, London)"
-            className="flex-1 min-h-[44px] px-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={loading}
-            className="min-h-[44px] px-5 rounded-xl bg-indigo-600 text-white text-sm font-medium"
-          >
-            {loading ? 'Loading...' : 'Check Weather'}
-          </button>
+          <div className="flex gap-2">
+            <input
+              value={cityInput}
+              onChange={(e) => setCityInput(e.target.value)}
+              placeholder="شہر کا نام لکھیں (مثلاً کراچی، لاہور، اسلام آباد، دہلی، London)"
+              className="flex-1 min-h-[44px] px-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={loading}
+              className="min-h-[44px] px-5 rounded-xl bg-indigo-600 text-white text-sm font-medium"
+            >
+              {loading ? 'Loading...' : 'Check Weather'}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {['کراچی', 'لاہور', 'اسلام آباد', 'دہلی', 'Dubai', 'London'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  setCityInput(preset);
+                  void fetchWeatherByCity(preset);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-500 text-xs font-medium"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
         </form>
 
         {error && <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-sm text-red-700 dark:text-red-300">{error}</div>}
@@ -1190,6 +1476,203 @@ export function IntelligenceAndToolsScreens({
             )}
           </div>
         )}
+      </div>
+    );
+  }
+
+  if (screen === 'website_monitor') {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Website Change Monitor</h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              RANI checks tracked pages automatically in the background and alerts you on screen and by voice when content changes.
+            </p>
+          </div>
+          <button
+            onClick={() => void loadMonitors()}
+            className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm font-medium flex items-center gap-2"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {info && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-sm text-emerald-700 dark:text-emerald-300">
+            {info}
+          </div>
+        )}
+        {error && (
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
+            {error}
+          </div>
+        )}
+
+        <form
+          onSubmit={addMonitor}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 grid sm:grid-cols-12 gap-3"
+        >
+          <input
+            required
+            value={monUrl}
+            onChange={(e) => setMonUrl(e.target.value)}
+            placeholder="Website URL (e.g. https://news.ycombinator.com)"
+            className="min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm sm:col-span-5"
+          />
+          <input
+            value={monLabel}
+            onChange={(e) => setMonLabel(e.target.value)}
+            placeholder="Label (optional, e.g. Result Portal)"
+            className="min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm sm:col-span-3"
+          />
+          <select
+            aria-label="Check Interval"
+            value={monInterval}
+            onChange={(e) => setMonInterval(Number(e.target.value))}
+            className="min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm sm:col-span-2"
+          >
+            <option value={1}>Every 1 min</option>
+            <option value={2}>Every 2 min</option>
+            <option value={3}>Every 3 min</option>
+            <option value={5}>Every 5 min</option>
+            <option value={10}>Every 10 min</option>
+            <option value={15}>Every 15 min</option>
+            <option value={30}>Every 30 min</option>
+            <option value={60}>Every 60 min</option>
+          </select>
+          <button
+            type="submit"
+            disabled={loading}
+            className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center justify-center gap-1.5 sm:col-span-2 disabled:opacity-60"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{loading ? 'Adding...' : 'Watch Site'}</span>
+          </button>
+        </form>
+
+        <div className="space-y-3">
+          {monitors.length === 0 ? (
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center space-y-2">
+              <Globe className="w-9 h-9 text-slate-400 mx-auto" />
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                No websites being monitored yet. Enter any public website URL above to start watching for updates.
+              </p>
+            </div>
+          ) : (
+            monitors.map((m) => {
+              const safeHref = /^https?:\/\//i.test(m.url) ? m.url : '#';
+              const statusTone =
+                m.lastStatus === 'changed'
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                  : m.lastStatus === 'error'
+                    ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-300 dark:border-red-800'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+
+              return (
+                <div
+                  key={m.id}
+                  className={`rounded-2xl bg-white dark:bg-slate-900 border p-5 space-y-3 ${
+                    m.unreadChange
+                      ? 'border-amber-400 dark:border-amber-500 ring-1 ring-amber-400/40'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-semibold truncate">{m.label}</h3>
+                        <span className={`px-2 py-0.5 rounded-md border text-[11px] font-medium capitalize ${statusTone}`}>
+                          {m.lastStatus === 'changed' ? 'Page Changed' : m.lastStatus}
+                        </span>
+                        {!m.active && (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-500">
+                            Paused
+                          </span>
+                        )}
+                      </div>
+                      <a
+                        href={safeHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400 hover:underline break-all"
+                      >
+                        <span>{m.url}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        Interval: every {m.intervalMinutes} min
+                        {m.lastCheckedAt ? ` · Last checked: ${new Date(m.lastCheckedAt).toLocaleTimeString()}` : ''}
+                        {m.lastChangedAt ? ` · Last changed: ${new Date(m.lastChangedAt).toLocaleString()}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void checkMonitorNow(m)}
+                        disabled={checkingMonitorId === m.id}
+                        className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${checkingMonitorId === m.id ? 'animate-spin' : ''}`} />
+                        <span>{checkingMonitorId === m.id ? 'Checking...' : 'Check Now'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSpeakAlert?.(
+                            m.lastStatus === 'changed'
+                              ? `Website ${m.label} has changed. ${m.changeSummary || ''}`
+                              : `Monitoring ${m.label}. Status is ${m.lastStatus}.`,
+                          )
+                        }
+                        title="Speak Status by Voice"
+                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium flex items-center gap-1.5"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>Voice Alert</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void toggleMonitorActive(m)}
+                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium flex items-center gap-1.5"
+                      >
+                        {m.active ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        <span>{m.active ? 'Pause' : 'Resume'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void removeMonitor(m.id)}
+                        title="Delete Monitor"
+                        className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {(m.changeSummary || m.lastError) && (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className={m.lastError ? 'text-red-600 dark:text-red-400' : 'text-slate-700 dark:text-slate-300'}>
+                        {m.lastError || m.changeSummary}
+                      </span>
+                      {m.unreadChange && (
+                        <button
+                          type="button"
+                          onClick={() => void clearMonitorUnread(m)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold text-[11px]"
+                        >
+                          Mark Seen
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
     );
   }

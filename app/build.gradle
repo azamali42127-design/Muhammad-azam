@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ranai.assistant'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.ranai.assistant"
+        minSdk 26
+        targetSdk 35
+        versionCode 206
+        versionName "2.0.6"
+
+        buildConfigField "String", "APP_URL", "\"https://ais-pre-pi6wjttqkmaj3jbn7imh22-960087952807.asia-northeast1.run.app\""
+    }
+
+    def keystorePath = System.getenv("RANI_KEYSTORE_PATH")
+    def keystorePassword = System.getenv("RANI_KEYSTORE_PASSWORD")
+    def releaseKeyAlias = System.getenv("RANI_KEY_ALIAS")
+    def releaseKeyPassword = System.getenv("RANI_KEY_PASSWORD")
+    def hasReleaseSigning = keystorePath && file(keystorePath).exists() && keystorePassword && releaseKeyAlias && releaseKeyPassword
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(keystorePath)
+                storePassword keystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+}
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'androidx.core:core:1.15.0'
+}

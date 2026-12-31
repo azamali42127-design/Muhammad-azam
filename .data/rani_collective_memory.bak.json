@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "contexts": {
+    "usr_5layer_verify": {
+      "userId": "usr_5layer_verify",
+      "activeGoal": "5 optional environment variable(s) not set",
+      "activeTaskId": "mmt_1798632297819_b0wzs",
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT"
+      ],
+      "activeEngines": [
+        "collective_memory",
+        "problem_solver",
+        "master_mind_controller"
+      ],
+      "connectedClients": [
+        "web_view",
+        "android_apk"
+      ],
+      "lastLanguage": "en",
+      "lastTone": "serious",
+      "lastUpdatedByClient": "android_apk",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-30T12:04:57.864Z"
+    }
+  },
+  "lessons": [
+    {
+      "id": "rsn_5d80bb7edca1d090",
+      "userId": "usr_5layer_verify",
+      "problemSignature": "7b6bd21dee989e",
+      "problemSummary": "Remote backup server ECONNRESET error",
+      "rootCause": "Secondary Fly.io server closed TLS socket unexpectedly",
+      "optionsCompared": [],
+      "contradictionsDetected": [],
+      "missingInformation": [],
+      "solutionApplied": "Single server local execution verified clean",
+      "verificationStatus": "done",
+      "lessonLearned": "Running all engines locally eliminates ECONNRESET failures between servers.",
+      "confidence": 0.85,
+      "reinforcementCount": 2,
+      "tags": [
+        "network",
+        "single_server",
+        "verified"
+      ],
+      "createdAt": "2026-12-30T12:04:56.739Z",
+      "updatedAt": "2026-12-30T12:04:56.739Z"
+    }
+  ],
+  "resolvedConflicts": [
+    {
+      "conflictId": "cnf_ab88c986d0",
+      "userId": "usr_5layer_verify",
+      "key": "preferred_server_mode",
+      "chosenMemoryId": "mem_9494e2032353a3b5",
+      "supersededMemoryId": "mem_631421a362108169",
+      "resolution": "keep_newer",
+      "resolvedAt": "2026-12-30T12:04:56.745Z"
+    }
+  ],
+  "lastConsolidationByUser": {
+    "usr_5layer_verify": {
+      "at": "2026-12-30T12:04:57.867Z",
+      "status": "done",
+      "duplicatesFound": 0,
+      "conflictsFound": 0,
+      "recoveredFromBackup": false
+    }
+  },
+  "pipelineRunsCount": 3,
+  "lastPipelineAt": "2026-12-30T12:04:57.860Z"
+}

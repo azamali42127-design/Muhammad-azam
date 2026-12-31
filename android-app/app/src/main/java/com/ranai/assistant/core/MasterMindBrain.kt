@@ -5,6 +5,18 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.ranai.assistant.data.ChatMessageEntity
+import com.ranai.assistant.data.ConversationEntity
+import com.ranai.assistant.data.MemoryEntity
+import com.ranai.assistant.data.RaniApiClient
+import com.ranai.assistant.data.RaniDatabase
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
 
 enum class RaniLanguage(val code: String, val displayLabel: String) {
     AUTO("auto", "Auto-Detect"),
@@ -102,22 +114,341 @@ object PermissionManager {
 }
 
 object ErrorRecoveryEngine {
-    fun humanMessage(error: Throwable, language: RaniLanguage): String {
-        val msg = error.message.orEmpty()
+    fun humanMessage(error: Throwable, language: RaniLanguage = RaniLanguage.HINDI): String {
+        val raw = error.message.orEmpty()
+        val lower = raw.lowercase()
+        val useUrdu = language == RaniLanguage.URDU
+        val useHindi = language == RaniLanguage.HINDI || language == RaniLanguage.AUTO
+
         return when {
-            msg.contains("401") || msg.contains("SESSION_EXPIRED") -> when (language) {
-                RaniLanguage.URDU -> "آپ کا سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ لاگ ان کریں۔"
-                RaniLanguage.ROMAN_URDU -> "Aapka session khatam ho gaya hai. Dobara login karein."
-                RaniLanguage.HINDI -> "आपका सत्र समाप्त हो गया है। कृपया पुनः साइन इन करें।"
+            lower.contains("401") || lower.contains("session_expired") || lower.contains("session expired") -> when {
+                useUrdu -> "آپ کا سیشن ختم ہو گیا ہے۔ براہ کرم دوبارہ لاگ ان کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Aapka session khatam ho gaya hai. Dobara login karein."
+                useHindi -> "आपका सत्र समाप्त हो गया है। कृपया पुनः साइन इन करें।"
                 else -> "Session expired. Please sign in again."
             }
-            msg.contains("UnknownHost") || msg.contains("timeout", ignoreCase = true) -> when (language) {
-                RaniLanguage.URDU -> "انٹرنیٹ یا سرور دستیاب نہیں ہے۔ براہ کرم کنکشن چیک کر کے دوبارہ کوشش کریں۔"
-                RaniLanguage.ROMAN_URDU -> "Internet ya server dastiyab nahi. Dobara koshish karein."
-                RaniLanguage.HINDI -> "इंटरनेट या सर्वर उपलब्ध नहीं है। कृपया पुनः प्रयास करें।"
-                else -> "Network or backend unreachable. Please check your connection and retry."
+            lower.contains("non_json_or_old_deploy") -> when {
+                useUrdu -> "سرور سے درست JSON جواب نہیں ملا (پرانا ڈیپلائے یا لاگ ان ری ڈائریکٹ)۔ Shared URL چیک کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Server se sahih JSON nahi mila (NON_JSON_OR_OLD_DEPLOY). Shared URL check karein."
+                useHindi -> "सर्वर से सही JSON डेटा नहीं मिला (NON_JSON_OR_OLD_DEPLOY)। Shared लिंक जांचें।"
+                else -> "NON_JSON_OR_OLD_DEPLOY: Server returned HTML or invalid JSON. Verify Shared backend URL."
             }
-            else -> msg.ifBlank { "Unexpected assistant error. Please retry." }
+            lower.contains("accounts.google.com") || lower.contains("servicelogin") || lower.contains("public") -> when {
+                useUrdu -> "سرور تک رسائی بند ہے۔ براہ کرم AI Studio میں ایپ کا Shared / Public لنک آن کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Server access band hai. AI Studio mein app ko Public/Shared karein."
+                useHindi -> "सर्वर तक पहुँच बंद है। कृपया AI Studio में ऐप को Public/Shared करें।"
+                else -> "Server access requires the AI Studio app to be Shared/Public."
+            }
+            lower.contains("timeout_error") || lower.contains("timeout") || lower.contains("timed out") -> when {
+                useUrdu -> "سرور کا جواب آنے میں زیادہ وقت لگا (Read timed out)۔ براہ کرم دوبارہ کوشش کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Server ne jawab dene mein zyada waqt liya (Read timed out). Dobara koshish karein."
+                useHindi -> "सर्वर से जवाब आने में समय समाप्त हो गया (Read timed out)। कृपया दोबारा कोशिश करें।"
+                else -> "Read timed out waiting for Big Rani server. Please retry."
+            }
+            lower.contains("internet_error") ||
+                lower.contains("unknownhost") ||
+                lower.contains("unable to resolve host") ||
+                lower.contains("failed to connect") ||
+                lower.contains("connect") ||
+                lower.contains("network") ||
+                lower.contains("socket") ||
+                lower.contains("eof") -> when {
+                useUrdu -> "انٹرنیٹ یا سرور سے رابطہ نہیں ہو سکا۔ براہ کرم اپنا انٹرنیٹ کنکشن چیک کر کے دوبارہ کوشش کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Internet ki dikkat hai. Apna internet connection check karke dobara koshish karein."
+                useHindi -> "इंटरनेट की दिक्कत है। कृपया अपना इंटरनेट कनेक्शन जांचें और दोबारा कोशिश करें।"
+                else -> "Internet connection problem. Please check your connection and try again."
+            }
+            lower.contains("<!doctype") || lower.contains("<html") || lower.contains("html") || lower.contains("json") -> when {
+                useUrdu -> "سرور سے درست ڈیٹا (JSON) موصول نہیں ہوا۔ براہ کرم انٹرنیٹ چیک کر کے دوبارہ کوشش کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Server se sahih JSON data nahi mila. Internet check karke dobara koshish karein."
+                useHindi -> "इंटरनेट या सर्वर की वजह से सर्च पूरा नहीं हो सका। कृपया दोबारा कोशिश करें।"
+                else -> "Server returned an invalid page instead of data. Please retry."
+            }
+            lower.contains("ssl") || lower.contains("cert") || lower.contains("handshake") -> when {
+                useUrdu -> "محفوظ کنکشن (HTTPS) قائم نہیں ہو سکا۔ براہ کرم فون کی تاریخ/وقت اور انٹرنیٹ چیک کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Secure HTTPS connection nahi ban saka. Phone ki date/time aur internet check karein."
+                useHindi -> "इंटरनेट सुरक्षा (HTTPS) की दिक्कत है। कृपया फ़ोन की तारीख/समय और इंटरनेट जांचें।"
+                else -> "Secure connection failed. Please check device date/time and network."
+            }
+            lower.contains("http 5") || lower.contains("500") || lower.contains("502") || lower.contains("503") -> when {
+                useUrdu -> "سرور میں عارضی خرابی ہے۔ براہ کرم تھوڑی دیر بعد دوبارہ کوشش کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Server mein aarzi kharabi hai. Thori der baad dobara koshish karein."
+                useHindi -> "सर्वर या इंटरनेट में अस्थायी दिक्कत है। कृपया थोड़ी देर बाद दोबारा कोशिश करें।"
+                else -> "Temporary server error. Please try again shortly."
+            }
+            raw.contains("Exception") || raw.contains("java.") -> when {
+                useUrdu -> "انٹرنیٹ یا سرور سے رابطہ کرنے میں مسئلہ پیش آیا۔ براہ کرم دوبارہ کوشش کریں۔"
+                language == RaniLanguage.ROMAN_URDU -> "Internet ya server se rabta karne mein masla aaya. Dobara koshish karein."
+                useHindi -> "इंटरनेट की दिक्कत है या सर्वर से संपर्क नहीं हो सका। कृपया दोबारा कोशिश करें।"
+                else -> "Unable to complete request. Please try again."
+            }
+            else -> raw.ifBlank {
+                when {
+                    useUrdu -> "غیر متوقع خرابی پیش آ گئی۔ براہ کرم دوبارہ کوشش کریں۔"
+                    useHindi -> "इंटरनेट या सर्च में दिक्कत आई है। कृपया दोबारा कोशिश करें।"
+                    else -> "Unexpected error. Please retry."
+                }
+            }
+        }
+    }
+}
+
+// --- MASTER MIND CORE PIPELINE (Context Mapper, Dialogue Manager, Response Generator, Action Orchestrator) ---
+
+data class MappedContext(
+    val userMessage: String,
+    val language: RaniLanguage,
+    val agent: MasterMindAgent,
+    val hasContextReference: Boolean,
+    val relevantMemories: List<MemoryEntity>,
+    val recentMessages: List<ChatMessageEntity>,
+    val activeConversationId: String?
+)
+
+data class OrchestrationResult(
+    val status: String, // strictly "done", "failed", or "still working"
+    val conversationId: String?,
+    val reply: String,
+    val agent: MasterMindAgent,
+    val error: String? = null
+)
+
+private fun isoNow(epochMs: Long = System.currentTimeMillis()): String {
+    val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+    sdf.timeZone = TimeZone.getTimeZone("UTC")
+    return sdf.format(Date(epochMs))
+}
+
+class ContextMapper(private val database: RaniDatabase) {
+    private val refRegex = Regex(
+        "\\b(that|this|it|earlier|previously|before|last time|woh|wo|yeh|ye|ise|pichli baat|wahi)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    suspend fun mapContext(
+        message: String,
+        conversationId: String?,
+        overrideLang: RaniLanguage = RaniLanguage.AUTO
+    ): MappedContext {
+        val dao = database.dao()
+        val language = LanguageEngine.detect(message, overrideLang)
+        val agent = AgentRouter.route(message)
+        val hasRef = refRegex.containsMatchIn(message)
+
+        val approved = dao.getApprovedMemories()
+        val tokens = message.lowercase().split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
+        val relevant = if (tokens.isEmpty()) {
+            approved.take(5)
+        } else {
+            approved
+                .map { mem ->
+                    val hay = "${mem.keyLabel} ${mem.valueText}".lowercase()
+                    val score = tokens.count { hay.contains(it) }
+                    mem to score
+                }
+                .sortedByDescending { it.second }
+                .take(6)
+                .map { it.first }
+        }
+
+        val recent = if (!conversationId.isNullOrBlank()) {
+            dao.getMessagesList(conversationId).takeLast(12)
+        } else {
+            dao.getRecentMessages(12).reversed()
+        }
+
+        return MappedContext(
+            userMessage = message,
+            language = language,
+            agent = agent,
+            hasContextReference = hasRef,
+            relevantMemories = relevant,
+            recentMessages = recent,
+            activeConversationId = conversationId
+        )
+    }
+}
+
+class DialogueManager(private val database: RaniDatabase) {
+    suspend fun recordTurn(
+        conversationId: String?,
+        titleHint: String,
+        role: String,
+        content: String,
+        language: RaniLanguage,
+        agent: MasterMindAgent
+    ): String {
+        val dao = database.dao()
+        val now = System.currentTimeMillis()
+        val convId = if (!conversationId.isNullOrBlank()) conversationId else "conv_${UUID.randomUUID().toString().take(12)}"
+
+        val existing = dao.getConversation(convId)
+        dao.upsertConversation(
+            ConversationEntity(
+                id = convId,
+                title = existing?.title ?: titleHint.take(48).ifBlank { "Conversation" },
+                language = language.code,
+                updatedAt = now,
+                syncPending = true
+            )
+        )
+
+        dao.insertMessage(
+            ChatMessageEntity(
+                id = "msg_${UUID.randomUUID().toString().take(12)}",
+                conversationId = convId,
+                role = role,
+                content = content,
+                language = language.code,
+                agent = agent.title,
+                createdAt = now,
+                syncPending = true,
+                syncedAt = 0L
+            )
+        )
+        return convId
+    }
+
+    suspend fun syncPendingToServer(api: RaniApiClient): Pair<Int, Int> {
+        val dao = database.dao()
+        var memSynced = 0
+        var convSynced = 0
+
+        val pendingMems = dao.getPendingMemories()
+        if (pendingMems.isNotEmpty()) {
+            val arr = JSONArray()
+            pendingMems.forEach { m ->
+                arr.put(
+                    JSONObject()
+                        .put("id", m.id)
+                        .put("key", m.keyLabel)
+                        .put("value", m.valueText)
+                        .put("category", m.category)
+                        .put("approved", m.approved)
+                        .put("updatedAt", isoNow(m.updatedAt))
+                )
+            }
+            val resp = api.syncMemories(arr)
+            if (resp.optBoolean("ok", false)) {
+                pendingMems.forEach { dao.markMemorySynced(it.id) }
+                memSynced = resp.optInt("upsertedCount", pendingMems.size)
+            }
+        }
+
+        val pendingMsgs = dao.getPendingMessages()
+        if (pendingMsgs.isNotEmpty()) {
+            val grouped = pendingMsgs.groupBy { it.conversationId }
+            val convArr = JSONArray()
+            grouped.forEach { (cid, msgs) ->
+                val conv = dao.getConversation(cid)
+                val msgArr = JSONArray()
+                msgs.forEach { msg ->
+                    msgArr.put(
+                        JSONObject()
+                            .put("id", msg.id)
+                            .put("role", msg.role)
+                            .put("content", msg.content)
+                            .put("language", msg.language)
+                            .put("createdAt", isoNow(msg.createdAt))
+                    )
+                }
+                convArr.put(
+                    JSONObject()
+                        .put("id", cid)
+                        .put("title", conv?.title ?: "Android Conversation")
+                        .put("language", conv?.language ?: "en")
+                        .put("messages", msgArr)
+                )
+            }
+            val resp = api.syncConversations(convArr)
+            if (resp.optBoolean("ok", false)) {
+                pendingMsgs.forEach { dao.markMessageSynced(it.id) }
+                convSynced = resp.optInt("mergedCount", grouped.size)
+            }
+        }
+
+        return memSynced to convSynced
+    }
+}
+
+class ResponseGenerator(private val api: RaniApiClient) {
+    suspend fun generate(context: MappedContext): Pair<String?, String> {
+        return try {
+            val pipeline = api.runCollectivePipeline(
+                message = context.userMessage,
+                conversationId = context.activeConversationId,
+                generateReply = true
+            )
+            val aiReply = pipeline.optString("aiReply").trim()
+            if (aiReply.isNotBlank()) {
+                context.activeConversationId to aiReply
+            } else {
+                api.sendChatMessage(context.activeConversationId, context.userMessage, context.language)
+            }
+        } catch (_: Exception) {
+            api.sendChatMessage(context.activeConversationId, context.userMessage, context.language)
+        }
+    }
+}
+
+class ActionOrchestrator(
+    private val database: RaniDatabase,
+    private val api: RaniApiClient
+) {
+    val contextMapper = ContextMapper(database)
+    val dialogueManager = DialogueManager(database)
+    val responseGenerator = ResponseGenerator(api)
+
+    suspend fun handleUserInput(
+        message: String,
+        conversationId: String? = null,
+        languageOverride: RaniLanguage = RaniLanguage.AUTO
+    ): OrchestrationResult {
+        val mapped = contextMapper.mapContext(message, conversationId, languageOverride)
+        val localConvId = dialogueManager.recordTurn(
+            conversationId = conversationId,
+            titleHint = message,
+            role = "user",
+            content = message,
+            language = mapped.language,
+            agent = mapped.agent
+        )
+
+        return try {
+            // Keep Chhoti Rani <-> Big Rani presence synchronized on the shared server
+            runCatching { api.sendRemoteHeartbeat("Chhoti Rani Android") }
+
+            val (resolvedConvId, reply) = responseGenerator.generate(
+                mapped.copy(activeConversationId = localConvId)
+            )
+            val finalConvId = resolvedConvId ?: localConvId
+            dialogueManager.recordTurn(
+                conversationId = finalConvId,
+                titleHint = message,
+                role = "assistant",
+                content = reply,
+                language = mapped.language,
+                agent = mapped.agent
+            )
+
+            // Sync pending local Room SQLite writes back to Big Rani cleanly
+            runCatching { dialogueManager.syncPendingToServer(api) }
+
+            OrchestrationResult(
+                status = "done",
+                conversationId = finalConvId,
+                reply = reply,
+                agent = mapped.agent
+            )
+        } catch (err: Throwable) {
+            val cleanMsg = ErrorRecoveryEngine.humanMessage(err, mapped.language)
+            OrchestrationResult(
+                status = "failed",
+                conversationId = localConvId,
+                reply = cleanMsg,
+                agent = mapped.agent,
+                error = err.message ?: cleanMsg
+            )
         }
     }
 }

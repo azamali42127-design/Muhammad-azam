@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RANI AI</string>
+    <string name="loading_text">RANI AI loading...</string>
+    <string name="offline_title">Unable to reach server</string>
+    <string name="offline_subtitle">Check your internet connection and try again.</string>
+    <string name="retry_button">Retry</string>
+    <string name="accessibility_service_label">RANI Phone Control</string>
+    <string name="accessibility_service_description">Lets RANI open apps, read on-screen text, tap, scroll, type, and press Send in WhatsApp only after you confirm.</string>
+    <string name="notification_listener_label">RANI Notification Reader</string>
+</resources>

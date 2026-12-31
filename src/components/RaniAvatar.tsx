@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Crown, Sparkles } from 'lucide-react';
 import { AvatarState, PersonalityMode, RANI_AVATAR_PATH } from '../types';
 
 interface RaniAvatarProps {
   state: AvatarState;
   personality?: PersonalityMode;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   showCaption?: boolean;
+  showRoyalTitle?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<RaniAvatarProps['size']>, string> = {
@@ -14,6 +15,7 @@ const SIZE_CLASSES: Record<NonNullable<RaniAvatarProps['size']>, string> = {
   md: 'w-20 h-20',
   lg: 'w-32 h-32',
   xl: 'w-44 h-44 sm:w-52 sm:h-52',
+  '2xl': 'w-52 h-52 sm:w-64 sm:h-64',
 };
 
 export function RaniAvatar({
@@ -21,47 +23,86 @@ export function RaniAvatar({
   personality = 'Warm',
   size = 'lg',
   showCaption = false,
+  showRoyalTitle = false,
 }: RaniAvatarProps) {
   const [imgError, setImgError] = useState(false);
 
+  const isActiveVoice = state === 'speaking' || state === 'listening';
+
   const stateLabel =
     state === 'listening'
-      ? 'Listening...'
+      ? 'सुन रही हूँ · Listening'
       : state === 'speaking'
-        ? 'Speaking'
+        ? 'बोल रही हूँ · Speaking'
         : state === 'thinking'
-          ? 'Thinking...'
+          ? 'सोच रही हूँ · Thinking'
           : `${personality} Mode`;
 
   return (
     <div className="flex flex-col items-center">
+      {showRoyalTitle && (
+        <div className="mb-3 flex flex-col items-center">
+          <div className="flex items-center gap-2">
+            <Crown className="w-5 h-5 text-amber-400 shrink-0" />
+            <h2 className="font-devanagari text-4xl sm:text-5xl font-extrabold tracking-tight bg-gradient-to-r from-amber-200 via-yellow-300 to-cyan-200 bg-clip-text text-transparent drop-shadow-[0_2px_12px_rgba(251,191,36,0.35)]">
+              रानी
+            </h2>
+          </div>
+        </div>
+      )}
+
       <div className={`relative flex items-center justify-center ${SIZE_CLASSES[size]}`}>
-        {state === 'speaking' && (
-          <span
+        {size !== 'sm' && (
+          <div
             aria-hidden="true"
-            className="absolute -inset-2 rounded-full border-2 border-indigo-500/60 dark:border-indigo-400/60 animate-rani-speak"
-          />
-        )}
-        {state === 'listening' && (
-          <span
-            aria-hidden="true"
-            className="absolute -inset-2 rounded-full border-2 border-amber-500/70 dark:border-amber-400/70 animate-rani-speak"
+            className={`absolute -inset-6 rounded-full blur-2xl transition-opacity duration-500 pointer-events-none ${
+              state === 'speaking'
+                ? 'bg-gradient-to-tr from-indigo-500/45 via-fuchsia-500/35 to-amber-400/45 opacity-100'
+                : state === 'listening'
+                  ? 'bg-gradient-to-tr from-emerald-500/40 via-cyan-400/35 to-amber-300/35 opacity-95'
+                  : 'bg-gradient-to-tr from-indigo-500/25 via-violet-500/20 to-amber-400/20 opacity-75'
+            }`}
           />
         )}
 
+        {isActiveVoice && (
+          <>
+            <span
+              aria-hidden="true"
+              className={`absolute -inset-2.5 rounded-full border-2 animate-rani-speak pointer-events-none ${
+                state === 'listening'
+                  ? 'border-cyan-400/75'
+                  : 'border-amber-400/80'
+              }`}
+            />
+            {size !== 'sm' && (
+              <span
+                aria-hidden="true"
+                className={`absolute -inset-5 rounded-full border animate-rani-aura-outer pointer-events-none ${
+                  state === 'listening'
+                    ? 'border-emerald-400/45'
+                    : 'border-violet-400/45'
+                }`}
+              />
+            )}
+          </>
+        )}
+
         <div
-          className={`relative w-full h-full rounded-full overflow-hidden border-2 shadow-sm transition-transform duration-200 ${
+          className={`relative w-full h-full rounded-full overflow-hidden border-2 transition-all duration-300 ${
             state === 'listening'
-              ? 'border-amber-500 dark:border-amber-400 scale-[1.03]'
+              ? 'border-cyan-400 shadow-[0_0_38px_-6px_rgba(34,211,238,0.65)] scale-[1.03]'
               : state === 'speaking'
-                ? 'border-indigo-500 dark:border-indigo-400 scale-[1.02]'
-                : 'border-slate-200 dark:border-slate-700 animate-rani-breathe'
-          } bg-slate-900`}
+                ? 'border-amber-400 shadow-[0_0_44px_-6px_rgba(251,191,36,0.7)] scale-[1.04]'
+                : state === 'thinking'
+                  ? 'border-violet-400 shadow-[0_0_30px_-6px_rgba(167,139,250,0.55)]'
+                  : 'border-amber-300/45 dark:border-amber-300/45 shadow-[0_0_30px_-8px_rgba(99,102,241,0.45)] animate-rani-breathe'
+          } bg-[#08122b]`}
         >
           {!imgError ? (
             <img
               src={RANI_AVATAR_PATH}
-              alt="RANI AI Assistant Avatar"
+              alt="रानी — RANI AI Robot Queen"
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
               className="w-full h-full object-cover object-top"
@@ -76,14 +117,14 @@ export function RaniAvatar({
         {(state === 'listening' || state === 'speaking') && size !== 'sm' && (
           <div
             aria-hidden="true"
-            className="absolute -bottom-1.5 flex items-end gap-1 px-2.5 py-1 rounded-full bg-slate-900/90 dark:bg-slate-800/95 border border-slate-700"
+            className="absolute -bottom-2 flex items-end gap-1.5 px-3 py-1.5 rounded-full bg-slate-950/95 border border-amber-400/50 shadow-lg"
           >
-            {[0, 1, 2, 3].map((bar) => (
+            {[0, 1, 2, 3, 4].map((bar) => (
               <span
                 key={bar}
-                style={{ animationDelay: `${bar * 120}ms` }}
-                className={`w-1 h-3 rounded-full origin-bottom animate-rani-wave ${
-                  state === 'listening' ? 'bg-amber-400' : 'bg-indigo-400'
+                style={{ animationDelay: `${bar * 100}ms` }}
+                className={`w-1 h-3.5 rounded-full origin-bottom animate-rani-wave ${
+                  state === 'listening' ? 'bg-cyan-400' : 'bg-amber-400'
                 }`}
               />
             ))}
@@ -92,8 +133,8 @@ export function RaniAvatar({
       </div>
 
       {showCaption && (
-        <p className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tracking-wide">
-          RANI · {stateLabel}
+        <p className="mt-3.5 text-xs font-medium text-amber-100/80 dark:text-slate-300 tracking-wide">
+          {stateLabel}
         </p>
       )}
     </div>

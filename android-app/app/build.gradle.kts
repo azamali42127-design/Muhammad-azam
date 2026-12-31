@@ -7,6 +7,7 @@ plugins {
 
 val backendBaseUrl: String = project.findProperty("RANI_BACKEND_BASE_URL") as? String
     ?: "https://ais-pre-pi6wjttqkmaj3jbn7imh22-960087952807.asia-northeast1.run.app"
+val picovoiceAccessKey: String = project.findProperty("PICOVOICE_ACCESS_KEY") as? String ?: ""
 
 android {
     namespace = "com.ranai.assistant"
@@ -16,11 +17,33 @@ android {
         applicationId = "com.ranai.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 206
+        versionName = "2.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
+        buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$picovoiceAccessKey\"")
+    }
+
+    val keystorePath = System.getenv("RANI_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("RANI_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("RANI_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("RANI_KEY_PASSWORD")
+    val hasReleaseSigning = !keystorePath.isNullOrBlank()
+        && file(keystorePath).exists()
+        && !keystorePassword.isNullOrBlank()
+        && !releaseKeyAlias.isNullOrBlank()
+        && !releaseKeyPassword.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -31,7 +54,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Configure signingConfig with your keystore in gradle.properties or CI secrets
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -63,7 +88,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.material:material-icons-extended:1.6.8")
+    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.8.5")
@@ -81,7 +106,7 @@ dependencies {
     // WorkManager for Reminders
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
-    // CameraX & Image Loading 
+    // CameraX & Image Loading
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
@@ -90,4 +115,3 @@ dependencies {
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
 }
-

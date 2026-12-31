@@ -1,4 +1,14 @@
--keepattributes Signature,InnerClasses,EnclosingMethod
--keep class com.ranai.assistant.data.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+-keep class com.ranai.assistant.** { *; }
+-keepclassmembers class com.ranai.assistant.** { *; }
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-keep @androidx.room.Dao class *
+-keep class org.json.** { *; }
+-keepnames class kotlinx.coroutines.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**

@@ -1,0 +1,17 @@
+{
+  "feedback": [],
+  "lastProblemSolveByUser": {
+    "usr_7d97bc42d0a6d011": {
+      "checkedAt": "2026-12-30T10:43:03.419Z",
+      "status": "still working",
+      "issueCount": 1,
+      "fixedCount": 0
+    },
+    "usr_5layer_verify": {
+      "checkedAt": "2026-12-30T12:04:57.820Z",
+      "status": "still working",
+      "issueCount": 1,
+      "fixedCount": 0
+    }
+  }
+}

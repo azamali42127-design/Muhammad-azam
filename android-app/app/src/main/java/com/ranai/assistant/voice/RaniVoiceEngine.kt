@@ -14,10 +14,17 @@ class RaniVoiceEngine(private val context: Context) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeak: Pair<String, RaniLanguage>? = null
 
     init {
         tts = TextToSpeech(context) { status ->
             ttsReady = (status == TextToSpeech.SUCCESS)
+            if (ttsReady) {
+                pendingSpeak?.let { (text, lang) ->
+                    pendingSpeak = null
+                    speak(text, lang)
+                }
+            }
         }
     }
 
@@ -27,64 +34,104 @@ class RaniVoiceEngine(private val context: Context) {
         onError: (String) -> Unit
     ) {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onError("Speech recognition service is unavailable on this device.")
+            onError("इस फ़ोन में वॉइस पहचान सेवा उपलब्ध नहीं है।")
             return
         }
-        speechRecognizer?.destroy()
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
-                    onError("Voice recognition error code: $error")
-                }
-                override fun onResults(results: Bundle?) {
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    onResult(matches?.firstOrNull().orEmpty())
-                }
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-        }
+        try {
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_NETWORK,
+                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                                "इंटरनेट की दिक्कत है। कृपया नेटवर्क जांचें और दोबारा बोलें।"
+                            SpeechRecognizer.ERROR_NO_MATCH,
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                "आवाज़ साफ़ सुनाई नहीं दी। कृपया दोबारा बोलें।"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                "माइक्रोफ़ोन की अनुमति नहीं मिली है।"
+                            else -> "आवाज़ पहचानने में दिक्कत आई (कोड $error)।"
+                        }
+                        onError(msg)
+                    }
 
-        val localeTag = when (language) {
-            RaniLanguage.URDU -> "ur-PK"
-            RaniLanguage.HINDI -> "hi-IN"
-            else -> "en-US"
-        }
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        onResult(matches?.firstOrNull().orEmpty())
+                    }
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+
+            val localeTag = when (language) {
+                RaniLanguage.URDU -> "ur-PK"
+                RaniLanguage.HINDI, RaniLanguage.AUTO -> "hi-IN"
+                else -> "en-US"
+            }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+            }
+            speechRecognizer?.startListening(intent)
+        } catch (_: Exception) {
+            onError("माइक्रोफ़ोन शुरू करने में दिक्कत आई। कृपया दोबारा कोशिश करें।")
         }
-        speechRecognizer?.startListening(intent)
     }
 
     fun stopListening() {
-        speechRecognizer?.stopListening()
+        try {
+            speechRecognizer?.stopListening()
+        } catch (_: Exception) {
+        }
     }
 
-    fun speak(text: String, language: RaniLanguage, speechRate: Float = 1.0f) {
-        if (!ttsReady) return
-        val locale = when (language) {
-            RaniLanguage.URDU -> Locale("ur", "PK")
-            RaniLanguage.HINDI -> Locale("hi", "IN")
-            else -> Locale.US
+    fun speak(text: String, language: RaniLanguage = RaniLanguage.HINDI, speechRate: Float = 1.0f) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        if (!ttsReady) {
+            pendingSpeak = clean to language
+            return
         }
-        tts?.language = locale
-        tts?.setSpeechRate(speechRate)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "rani_utterance")
+        try {
+            val locale = when (language) {
+                RaniLanguage.URDU -> Locale("ur", "PK")
+                RaniLanguage.HINDI, RaniLanguage.AUTO -> Locale("hi", "IN")
+                RaniLanguage.ROMAN_URDU -> Locale("hi", "IN")
+                RaniLanguage.ENGLISH -> Locale.US
+            }
+            tts?.language = locale
+            tts?.setSpeechRate(speechRate)
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "rani_utterance_${System.currentTimeMillis()}")
+        } catch (_: Exception) {
+            // Non-fatal: never crash if TTS engine throws
+        }
     }
 
     fun stopSpeaking() {
-        tts?.stop()
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
     }
 
     fun release() {
-        speechRecognizer?.destroy()
-        tts?.shutdown()
+        try {
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
     }
 }
