@@ -57,7 +57,7 @@ class RaniApiClient(private val securityManager: SecurityManager) {
                     result.addAll(existing)
                 }
             }
-            if (baseHttpUrl != null && url.host == baseHttpUrl.host) {
+            if (baseHttpUrl != null && url.host == baseHttpUrl.host && url.host.endsWith(".run.app")) {
                 if (result.none { it.name == "aistudio_auth_flow_test" }) {
                     result.add(
                         Cookie.Builder()
@@ -96,10 +96,25 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         .callTimeout(70, TimeUnit.SECONDS)
         .build()
 
+    // Dedicated client for SSE streams & Live Voice WebSockets: no 70s hard callTimeout
+    // and 20s keepalive pings so mobile networks/proxies do not silently drop connections.
+    private val streamingClient = client.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     @Volatile
     private var sessionPrimed = false
+
+    @Volatile
+    private var lastHealthyAtMs = 0L
+
+    fun getLastHealthyAtMs(): Long = lastHealthyAtMs
+
+    fun getBackendBaseUrl(): String = baseUrl
 
     private fun currentPhoneDateTimeInfo(): Pair<String, String> {
         val tz = TimeZone.getDefault()
@@ -190,6 +205,7 @@ class RaniApiClient(private val securityManager: SecurityManager) {
                             val json = JSONObject(raw)
                             if (json.has("ok") || json.has("status")) {
                                 sessionPrimed = true
+                                lastHealthyAtMs = System.currentTimeMillis()
                                 return
                             }
                         } catch (_: Exception) {
@@ -230,8 +246,12 @@ class RaniApiClient(private val securityManager: SecurityManager) {
 
     private fun handleHttpError(responseCode: Int, parsed: JSONObject, path: String) {
         if (responseCode == 401 || parsed.optString("code") == "SESSION_EXPIRED") {
-            securityManager.saveSessionToken(null)
-            throw IllegalStateException("SESSION_EXPIRED (401): Please sign in again to access $path.")
+            val hadToken = !securityManager.getSessionToken().isNullOrBlank()
+            if (hadToken) {
+                securityManager.saveSessionToken(null)
+                throw IllegalStateException("SESSION_EXPIRED (401): Please sign in again to access $path.")
+            }
+            throw IllegalStateException("AUTH_REQUIRED (401): Sign in required to access $path.")
         }
         val code = parsed.optString("code").takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
         val msg = parsed.optString("error").ifBlank { "Request failed on $path (HTTP $responseCode)." }
@@ -241,6 +261,15 @@ class RaniApiClient(private val securityManager: SecurityManager) {
     suspend fun checkBackendHealth(): JSONObject = withContext(Dispatchers.IO) {
         ensureBackendCookieSession(force = true)
         executeGetJson("/api/health", maxRetries = 2)
+    }
+
+    suspend fun isBackendReachable(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val res = checkBackendHealth()
+            res.optBoolean("ok", false) || res.optString("status") == "healthy"
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun getJson(path: String): JSONObject = withContext(Dispatchers.IO) {
@@ -387,7 +416,7 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         val reply = StringBuilder()
         var resolvedConvId = conversationId
         try {
-            client.newCall(reqBuilder.build()).execute().use { response ->
+            streamingClient.newCall(reqBuilder.build()).execute().use { response ->
                 val ct = response.header("content-type")
                 if (!response.isSuccessful) {
                     val rawErr = response.body?.string().orEmpty()
@@ -634,17 +663,18 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         ensureBackendCookieSession()
         val token = securityManager.getSessionToken().orEmpty()
         if (token.isBlank()) {
-            throw IllegalStateException("SESSION_EXPIRED (401): Sign in required for Live Voice Call.")
+            throw IllegalStateException("AUTH_REQUIRED (401): Sign in required for Live Voice Call.")
         }
         val (phoneDateTime, phoneTimeZone) = currentPhoneDateTimeInfo()
+        val encToken = URLEncoder.encode(token, "UTF-8")
         val encDateTime = URLEncoder.encode(phoneDateTime, "UTF-8")
         val encTimeZone = URLEncoder.encode(phoneTimeZone, "UTF-8")
         val encLang = URLEncoder.encode(language.code, "UTF-8")
         val wsBase = baseUrl.replace("https://", "wss://").replace("http://", "ws://")
         val request = Request.Builder()
-            .url("$wsBase/ws/live?token=$token&language=$encLang&clientDateTime=$encDateTime&clientTimeZone=$encTimeZone")
+            .url("$wsBase/ws/live?token=$encToken&language=$encLang&clientDateTime=$encDateTime&clientTimeZone=$encTimeZone")
             .header("X-Requested-With", "com.ranai.assistant")
             .build()
-        client.newWebSocket(request, listener)
+        streamingClient.newWebSocket(request, listener)
     }
 }

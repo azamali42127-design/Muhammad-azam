@@ -122,11 +122,40 @@
       "openIssuesCount": 0,
       "openRemindersCount": 0,
       "updatedAt": "2026-12-31T16:41:06.008Z"
+    },
+    "gst_c066aab5c6db44ea": {
+      "userId": "gst_c066aab5c6db44ea",
+      "activeGoal": null,
+      "activeTaskId": null,
+      "priority": "normal",
+      "constraints": [
+        "Preserve all existing features, APIs, engines, and databases",
+        "Always address the owner respectfully as Sir",
+        "Ask Sir first only for big actions (payments, shutdown, big updates, new packages, deletion)"
+      ],
+      "activeAgents": [
+        "MASTER AGENT",
+        "Research Agent"
+      ],
+      "activeEngines": [
+        "collective_memory",
+        "reasoning"
+      ],
+      "connectedClients": [
+        "web_view",
+        "android_apk"
+      ],
+      "lastLanguage": "en",
+      "lastTone": "casual",
+      "lastUpdatedByClient": "web_view",
+      "openIssuesCount": 0,
+      "openRemindersCount": 0,
+      "updatedAt": "2026-12-31T17:28:42.955Z"
     }
   },
   "lessons": [],
   "resolvedConflicts": [],
   "lastConsolidationByUser": {},
-  "pipelineRunsCount": 5,
-  "lastPipelineAt": "2026-12-31T14:54:59.955Z"
+  "pipelineRunsCount": 8,
+  "lastPipelineAt": "2026-12-31T17:28:42.955Z"
 }

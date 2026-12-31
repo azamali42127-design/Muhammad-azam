@@ -1763,6 +1763,27 @@
         "voiceName": "Kore",
         "autoSpeakResponses": false
       }
+    },
+    {
+      "id": "gst_c066aab5c6db44ea",
+      "name": "Guest",
+      "email": "gst_c066aab5c6db44ea@guest.local",
+      "passwordHash": "",
+      "isGuest": true,
+      "createdAt": "2026-12-31T17:28:38.759Z",
+      "lastLoginAt": "2026-12-31T17:28:38.759Z",
+      "loginCount": 1,
+      "preferences": {
+        "language": "auto",
+        "uiLanguage": "en",
+        "personality": "Warm",
+        "theme": "dark",
+        "memoryEnabled": true,
+        "voiceSpeed": 1,
+        "voiceVolume": 1,
+        "voiceName": "Kore",
+        "autoSpeakResponses": false
+      }
     }
   ],
   "sessions": [
@@ -2363,6 +2384,32 @@
     }
   ],
   "conversations": [
+    {
+      "id": "conv_18bd123e101e869b",
+      "userId": "gst_c066aab5c6db44ea",
+      "title": "Reply with exactly: OK Sir",
+      "language": "en",
+      "createdAt": "2026-12-31T17:28:42.844Z",
+      "updatedAt": "2026-12-31T17:28:43.707Z",
+      "messages": [
+        {
+          "id": "msg_198ca3b71fbc43ee",
+          "role": "user",
+          "content": "Reply with exactly: OK Sir",
+          "language": "en",
+          "attachments": [],
+          "createdAt": "2026-12-31T17:28:42.844Z"
+        },
+        {
+          "id": "msg_1e46904bec4c5937",
+          "role": "assistant",
+          "content": "OK Sir",
+          "language": "en",
+          "agent": "Research Agent",
+          "createdAt": "2026-12-31T17:28:43.707Z"
+        }
+      ]
+    },
     {
       "id": "conv_434ea106c10ac7d2",
       "userId": "gst_acc344f20f64c5fc",
@@ -5806,6 +5853,24 @@
   ],
   "documents": [],
   "agentLogs": [
+    {
+      "id": "log_09fbf5e53cc9d6de",
+      "userId": "gst_c066aab5c6db44ea",
+      "agent": "Voice Agent",
+      "action": "Synthesized female TTS (Kore)",
+      "status": "completed",
+      "detail": "en · Hello Sir",
+      "timestamp": "2026-12-31T17:28:45.731Z"
+    },
+    {
+      "id": "log_b5aa46b34ba0c697",
+      "userId": "gst_c066aab5c6db44ea",
+      "agent": "Research Agent",
+      "action": "Responded in en (Warm mode)",
+      "status": "completed",
+      "detail": "gemini-3.5-flash-lite · Reply with exactly: OK Sir",
+      "timestamp": "2026-12-31T17:28:43.730Z"
+    },
     {
       "id": "log_6c17344b0fc9666d",
       "userId": "usr_7d97bc42d0a6d011",
@@ -11576,6 +11641,60 @@
         "note": "Requires Google Drive OAuth or Firebase Storage configuration for cross-device file sync.",
         "updatedAt": "2026-12-31T15:13:46.784Z"
       }
+    ],
+    "gst_c066aab5c6db44ea": [
+      {
+        "id": "gmail",
+        "name": "Gmail",
+        "connected": false,
+        "note": "Requires Google OAuth 2.0 Client ID and user authorization with gmail.readonly / gmail.compose scopes.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      },
+      {
+        "id": "calendar",
+        "name": "Google Calendar",
+        "connected": false,
+        "note": "Requires Google OAuth 2.0 calendar.events scope to read or schedule calendar events.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      },
+      {
+        "id": "weather",
+        "name": "Weather Service (Open-Meteo)",
+        "connected": true,
+        "accountLabel": "Live Open-Meteo Forecast API",
+        "note": "Active using Open-Meteo public forecast endpoints when location or city is provided.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      },
+      {
+        "id": "maps",
+        "name": "Maps & Nearby Places",
+        "connected": true,
+        "accountLabel": "OpenStreetMap / Geo Deep Links",
+        "note": "Uses browser geolocation (with permission) and opens external map routes cleanly.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      },
+      {
+        "id": "whatsapp",
+        "name": "WhatsApp Share Bridge",
+        "connected": true,
+        "accountLabel": "Android Share Intent / Official URL Bridge",
+        "note": "Prepares messages for user-confirmed sharing via Android Intent or wa.me link. Never sends silently.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      },
+      {
+        "id": "notifications",
+        "name": "System Notifications",
+        "connected": false,
+        "note": "Controlled by browser/Android runtime notification permission.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      },
+      {
+        "id": "cloud_storage",
+        "name": "Cloud Storage Sync",
+        "connected": false,
+        "note": "Requires Google Drive OAuth or Firebase Storage configuration for cross-device file sync.",
+        "updatedAt": "2026-12-31T17:28:38.760Z"
+      }
     ]
   },
   "websiteMonitors": [],
@@ -11717,6 +11836,28 @@
     }
   ],
   "dailyReports": [
+    {
+      "id": "gst_c066aab5c6db44ea_2026-12-31",
+      "userId": "gst_c066aab5c6db44ea",
+      "date": "2026-12-31",
+      "storageBackend": "server_local_json",
+      "incidentsCount": 0,
+      "criticalIncidentsCount": 0,
+      "autoActionsCount": 1,
+      "approvalsHeldCount": 0,
+      "browserTasksCount": 0,
+      "entries": [
+        {
+          "id": "dre_15406141acc96930",
+          "time": "2026-12-31T17:28:39.916Z",
+          "category": "auto_action",
+          "summary": "Master Mind (DEVELOPER AGENT): audit code and validate project with auto builder",
+          "actionTaken": "Woke code_agent, auto_builder"
+        }
+      ],
+      "spokenSummary": "Sir, here is your daily report for 2026-12-31. All systems ran smoothly with zero critical incidents today. I completed 1 automatic action, ran 0 browser tasks, and held 0 big actions for your approval. Latest event: Master Mind (DEVELOPER AGENT): audit code and validate project with auto builder. I already did: Woke code_agent, auto_builder.",
+      "updatedAt": "2026-12-31T17:28:39.916Z"
+    },
     {
       "id": "__diag_42_test___2026-12-31",
       "userId": "__diag_42_test__",

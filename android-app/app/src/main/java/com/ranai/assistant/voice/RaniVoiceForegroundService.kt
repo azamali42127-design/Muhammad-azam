@@ -4,6 +4,8 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.ranai.assistant.MainActivity
@@ -34,7 +36,15 @@ class RaniVoiceForegroundService : Service() {
             .setOngoing(true)
             .build()
 
-        startForeground(NOTIFICATION_ID, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
         return START_NOT_STICKY
     }
 
@@ -42,6 +52,6 @@ class RaniVoiceForegroundService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.ranai.assistant.STOP_VOICE_SERVICE"
-        private const val NOTIFICATION_ID = 2001
+        private const val NOTIFICATION_ID = 2002
     }
 }

@@ -1380,7 +1380,11 @@ async function startServer() {
     const errorLang: DetectedLanguage =
       langHint === 'ur' || langHint === 'hi' || langHint === 'roman-ur' ? langHint : 'hi';
     try {
-      if (!hasGeminiKey()) throw new Error('API_KEY_INVALID');
+      recordEnginePulse({ id: 'listening', state: 'running', message: 'Transcribing voice audio' });
+      if (!hasGeminiKey()) {
+        recordEnginePulse({ id: 'listening', state: 'error', message: 'API key missing', error: 'API_KEY_INVALID' });
+        throw new Error('API_KEY_INVALID');
+      }
       const promptHint =
         'इस ऑडियो को जैसा बोला गया है वैसा ही टेक्स्ट में लिखो। भाषा उर्दू, रोमन उर्दू, हिंदी या अंग्रेज़ी हो सकती है। सिर्फ़ ट्रांसक्रिप्ट लौटाओ, और कुछ नहीं।';
 
@@ -1391,10 +1395,14 @@ async function startServer() {
       });
 
       const detected = detectLanguage(transcript, langHint);
+      recordEnginePulse({ id: 'listening', state: 'completed', message: `Heard: "${transcript.slice(0, 36)}"` });
+      recordEnginePulse({ id: 'understanding', state: 'completed', message: `Language: ${detected}` });
+      recordInterEngineMessage('listening', 'understanding', `"${transcript.slice(0, 34)}"`, 'completed');
       res.json({ transcript, detectedLanguage: detected, mimeTypeUsed: String(mimeType) });
     } catch (err) {
       console.error('[voice/transcribe error]', err);
       const formatted = formatLocalizedError(err, errorLang);
+      recordEnginePulse({ id: 'listening', state: 'error', message: formatted.code, error: formatted.message.slice(0, 120) });
       const status =
         formatted.code === 'AUDIO_TOO_SHORT'
           ? 400
@@ -1453,7 +1461,11 @@ async function startServer() {
       langPref === 'hi' || langPref === 'en' || langPref === 'roman-ur' ? langPref : 'ur';
 
     try {
-      if (!hasGeminiKey()) throw new Error('API_KEY_INVALID');
+      recordEnginePulse({ id: 'listening', state: 'running', message: 'Processing voice input' });
+      if (!hasGeminiKey()) {
+        recordEnginePulse({ id: 'listening', state: 'error', message: 'API key missing', error: 'API_KEY_INVALID' });
+        throw new Error('API_KEY_INVALID');
+      }
 
       const now = new Date().toISOString();
       let conv = conversationId ? getConversation(user.id, conversationId) : null;
@@ -1522,6 +1534,8 @@ async function startServer() {
           parts: [{ text: m.content }],
         }));
 
+      recordEnginePulse({ id: 'understanding', state: 'running', message: 'Understanding voice intent' });
+      recordInterEngineMessage('listening', 'understanding', 'Voice audio turn', 'running');
       const result = await voiceChatSingleCallWithFallback({
         audioBase64: cleanAudio,
         mimeType: String(mimeType),
@@ -1626,6 +1640,16 @@ async function startServer() {
         timestamp: new Date().toISOString(),
       });
 
+      recordEnginePulse({ id: 'listening', state: 'completed', message: `Heard: "${transcript.slice(0, 34)}"` });
+      recordEnginePulse({ id: 'understanding', state: 'completed', message: `Language: ${detectedLang}` });
+      recordEnginePulse({ id: 'thinking', state: 'completed', message: 'Voice reply decided' });
+      if (result.sources.length > 0 || assistantAttachments || navigationPayload || savedMemoryItem) {
+        recordEnginePulse({ id: 'command', state: 'completed', message: assistantAttachments ? 'Image generated' : `${result.sources.length} sources` });
+        recordInterEngineMessage('thinking', 'command', 'Executed voice action', 'completed');
+      }
+      recordEnginePulse({ id: 'reply', state: 'completed', message: `Voice reply via ${result.modelUsed}` });
+      recordInterEngineMessage('reply', 'user', reply.slice(0, 42), 'completed');
+
       res.json({
         conversation: conv,
         userMessage: userMsg,
@@ -1641,6 +1665,7 @@ async function startServer() {
     } catch (err) {
       console.error('[voice/chat error]', err);
       const formatted = formatLocalizedError(err, errorLang);
+      recordEnginePulse({ id: 'reply', state: 'error', message: formatted.code, error: formatted.message.slice(0, 120) });
       const status =
         formatted.code === 'AUDIO_TOO_SHORT' || formatted.code === 'SPEECH_NOT_DETECTED'
           ? 400
@@ -2833,7 +2858,15 @@ async function startServer() {
         : selectedAgent.systemPrompt;
 
     try {
-      if (!hasGeminiKey()) throw new Error('API_KEY_INVALID');
+      recordEnginePulse({ id: 'listening', state: 'completed', message: `Task: "${cleanTask.slice(0, 34)}"` });
+      recordEnginePulse({ id: 'understanding', state: 'completed', message: `Agent: ${selectedAgent.name}` });
+      recordEnginePulse({ id: 'thinking', state: 'running', message: 'Planning specialist execution' });
+      recordEnginePulse({ id: 'command', state: 'running', message: `Running ${selectedAgent.name}` });
+      recordInterEngineMessage('thinking', 'command', selectedAgent.name, 'running');
+      if (!hasGeminiKey()) {
+        recordEnginePulse({ id: 'command', state: 'error', message: 'API key missing', error: 'API_KEY_INVALID' });
+        throw new Error('API_KEY_INVALID');
+      }
       const lang = detectLanguage(cleanTask, user.preferences.language);
       const useSearch =
         selectedAgent.name === 'Research Agent' ||
@@ -2854,6 +2887,10 @@ async function startServer() {
         }),
       });
       const grounding = extractGroundingMetadata(response);
+      recordEnginePulse({ id: 'thinking', state: 'completed', message: 'Task plan completed' });
+      recordEnginePulse({ id: 'command', state: 'completed', message: `${selectedAgent.name} done` });
+      recordEnginePulse({ id: 'reply', state: 'completed', message: 'Delivered agent result' });
+      recordInterEngineMessage('command', 'reply', `${selectedAgent.name} finished`, 'completed');
       const log = appendAgentLog({
         id: createId('log'),
         userId: user.id,
@@ -2871,6 +2908,8 @@ async function startServer() {
       res.json({ result: response.text ?? '', sources: grounding.sources, log });
     } catch (err) {
       const formatted = formatLocalizedError(err, 'en');
+      recordEnginePulse({ id: 'command', state: 'error', message: formatted.code, error: formatted.message.slice(0, 120) });
+      recordInterEngineMessage('command', 'error_recovery', formatted.code, 'error');
       res.status(500).json({ error: formatted.message });
     }
   });

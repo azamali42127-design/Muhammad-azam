@@ -626,9 +626,13 @@ export function getCommandCentreStatus(userId: string): CommandCentreStatus {
     (m) => new Date(m.timestamp).getTime() >= activeMessageCutoff,
   ).slice(0, 10);
 
+  const pickLatest = (items: CoreTeamEngineStatus[]): CoreTeamEngineId | null => {
+    if (items.length === 0) return null;
+    return [...items].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))[0].id;
+  };
   const activeCore =
-    fiveCoreTeam.find((e) => e.state === 'running')?.id ??
-    fiveCoreTeam.find((e) => e.state === 'error')?.id ??
+    pickLatest(fiveCoreTeam.filter((e) => e.state === 'running')) ??
+    pickLatest(fiveCoreTeam.filter((e) => e.state === 'error')) ??
     null;
 
   const flowCutoff = Date.now() - 90_000;

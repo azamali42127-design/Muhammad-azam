@@ -11,6 +11,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.View
 import android.webkit.CookieManager
@@ -51,9 +53,21 @@ class MainActivity : AppCompatActivity() {
     private var pendingFileChooserParams: WebChromeClient.FileChooserParams? = null
     private var pendingCameraImageUri: Uri? = null
 
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+    private var reconnectAttempts = 0
+    private val maxReconnectAttempts = 4
+    private val reconnectRunnable = Runnable {
+        if (::myWebView.isInitialized && offlineOverlay.visibility == View.VISIBLE) {
+            offlineOverlay.visibility = View.GONE
+            loadingSpinner.visibility = View.VISIBLE
+            myWebView.loadUrl(appUrl)
+        }
+    }
+
     private val appUrl: String = BuildConfig.BACKEND_BASE_URL
         .takeIf { it.startsWith("https://") }
         ?: "https://ais-pre-pi6wjttqkmaj3jbn7imh22-960087952807.asia-northeast1.run.app"
+    private val appHost: String = Uri.parse(appUrl).host?.lowercase().orEmpty()
 
     private val runtimePermissionsLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -127,6 +141,8 @@ class MainActivity : AppCompatActivity() {
         val retryButton: Button = findViewById(R.id.retryButton)
 
         retryButton.setOnClickListener {
+            reconnectHandler.removeCallbacks(reconnectRunnable)
+            reconnectAttempts = 0
             offlineOverlay.visibility = View.GONE
             loadingSpinner.visibility = View.VISIBLE
             myWebView.loadUrl(appUrl)
@@ -192,6 +208,8 @@ class MainActivity : AppCompatActivity() {
                 if (url != null && (url.contains("__cookie_check.html") || url.contains("applet-auth-bridge"))) {
                     return
                 }
+                reconnectHandler.removeCallbacks(reconnectRunnable)
+                reconnectAttempts = 0
                 loadingSpinner.visibility = View.GONE
                 CookieManager.getInstance().flush()
             }
@@ -202,6 +220,7 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 loadingSpinner.visibility = View.GONE
                 offlineOverlay.visibility = View.VISIBLE
+                scheduleReconnect()
                 return true
             }
 
@@ -211,8 +230,13 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 if (request != null && request.isForMainFrame) {
+                    val code = error?.errorCode ?: 0
+                    if (code == WebViewClient.ERROR_UNKNOWN || code == WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
+                        return
+                    }
                     loadingSpinner.visibility = View.GONE
                     offlineOverlay.visibility = View.VISIBLE
+                    scheduleReconnect()
                 }
             }
 
@@ -226,6 +250,7 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     loadingSpinner.visibility = View.GONE
                     offlineOverlay.visibility = View.VISIBLE
+                    scheduleReconnect()
                 }
             }
 
@@ -250,12 +275,18 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (scheme == "https") {
-                    if (host.endsWith(".run.app") ||
+                    if ((appHost.isNotBlank() && host == appHost) ||
+                        host.endsWith(".run.app") ||
+                        host.endsWith(".railway.app") ||
+                        host.endsWith(".up.railway.app") ||
                         host == "aistudio.google.com" ||
                         host.endsWith(".aistudio.google.com") ||
                         host.contains("accounts.google.com") ||
                         host.contains("apis.google.com") ||
                         host.contains("oauth2.googleapis.com") ||
+                        host.endsWith(".firebaseapp.com") ||
+                        host.endsWith(".web.app") ||
+                        host.contains("googleapis.com") ||
                         host.contains("gstatic.com") ||
                         host.contains("googleusercontent.com")
                     ) {
@@ -456,7 +487,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun scheduleReconnect() {
+        if (reconnectAttempts >= maxReconnectAttempts) return
+        val delaysMs = longArrayOf(3_000L, 6_000L, 12_000L, 20_000L)
+        val delay = delaysMs[reconnectAttempts.coerceAtMost(delaysMs.lastIndex)]
+        reconnectAttempts += 1
+        reconnectHandler.removeCallbacks(reconnectRunnable)
+        reconnectHandler.postDelayed(reconnectRunnable, delay)
+    }
+
     override fun onPause() {
+        reconnectHandler.removeCallbacks(reconnectRunnable)
         if (::myWebView.isInitialized) {
             myWebView.onPause()
         }
@@ -464,6 +505,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        reconnectHandler.removeCallbacks(reconnectRunnable)
         if (::myWebView.isInitialized) {
             myWebView.destroy()
         }

@@ -834,26 +834,93 @@ fun RaniComposeApp() {
                             }
 
                             item {
+                                val ledTransition = rememberInfiniteTransition(label = "core_led_pulse")
+                                val pulseAlpha by ledTransition.animateFloat(
+                                    initialValue = 0.45f,
+                                    targetValue = 1.0f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(700, easing = LinearEasing),
+                                        repeatMode = RepeatMode.Reverse
+                                    ),
+                                    label = "led_alpha"
+                                )
+                                val errorFlash by ledTransition.animateFloat(
+                                    initialValue = 0.25f,
+                                    targetValue = 1.0f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(350, easing = LinearEasing),
+                                        repeatMode = RepeatMode.Reverse
+                                    ),
+                                    label = "led_error_flash"
+                                )
+                                val activeCoreId = ccJson?.optString("currentActiveEngine").orEmpty()
+                                fun coreLedColor(id: String): Color = when (id) {
+                                    "listening" -> Color(0xFF06B6D4) // Cyan Blue
+                                    "understanding" -> Color(0xFFA855F7) // Purple
+                                    "thinking" -> Color(0xFF3B82F6) // Electric Blue
+                                    "command" -> Color(0xFF22C55E) // Green
+                                    "reply" -> Color(0xFF14B8A6) // Turquoise
+                                    else -> Color(0xFF64748B)
+                                }
                                 Card(modifier = Modifier.fillMaxWidth()) {
-                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Five Core Team · Live Flow", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Five Core Engines · Live LED Flow", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                            if (activeCoreId.isNotBlank()) {
+                                                Text(
+                                                    "Master Mind → $activeCoreId",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = coreLedColor(activeCoreId),
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "Listening → Understanding → Thinking → Command → Reply",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                         if (coreArr != null) {
                                             for (i in 0 until coreArr.length()) {
                                                 val core = coreArr.optJSONObject(i) ?: continue
+                                                val coreId = core.optString("id")
                                                 val st = core.optString("state", "sleeping")
-                                                val cColor = stateColor(st)
+                                                val baseLed = coreLedColor(coreId)
+                                                val effectiveLed = when (st) {
+                                                    "running" -> baseLed.copy(alpha = pulseAlpha)
+                                                    "completed" -> Color(0xFF10B981)
+                                                    "error" -> Color(0xFFF43F5E).copy(alpha = errorFlash)
+                                                    "idle" -> Color(0xFF64748B)
+                                                    else -> Color(0xFF334155).copy(alpha = 0.65f)
+                                                }
+                                                val stateLabel = when (st) {
+                                                    "running" -> "Active"
+                                                    "completed" -> "Done"
+                                                    "error" -> "Error"
+                                                    "idle" -> "Waiting"
+                                                    else -> "Sleeping"
+                                                }
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(cColor.copy(alpha = 0.08f))
+                                                        .background(
+                                                            if (st == "running" || st == "error" || st == "completed")
+                                                                effectiveLed.copy(alpha = 0.12f)
+                                                            else
+                                                                Color(0xFF0F172A).copy(alpha = 0.25f)
+                                                        )
                                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            "${core.optString("name")} · ${core.optString("roleLabel")}",
+                                                            "${core.optString("name")} · $stateLabel",
                                                             style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.Bold
                                                         )
@@ -866,10 +933,38 @@ fun RaniComposeApp() {
                                                     }
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(10.dp)
+                                                            .size(16.dp)
                                                             .clip(CircleShape)
-                                                            .background(cColor)
-                                                    )
+                                                            .background(baseLed.copy(alpha = if (st == "running" || st == "error") 0.28f else 0.14f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(10.dp)
+                                                                .clip(CircleShape)
+                                                                .background(effectiveLed)
+                                                        )
+                                                    }
+                                                }
+                                                if (i < coreArr.length() - 1) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(8.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(2.dp)
+                                                                .height(8.dp)
+                                                                .background(
+                                                                    if (st == "running" || st == "completed" || st == "error")
+                                                                        effectiveLed
+                                                                    else
+                                                                        Color(0xFF334155).copy(alpha = 0.5f)
+                                                                )
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

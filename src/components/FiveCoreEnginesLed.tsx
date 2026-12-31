@@ -209,11 +209,13 @@ function getStateVisual(spec: EngineLedSpec, state: LedEngineState) {
 
 function LedLamp({
   colorHex,
+  lensColorHex,
   glowRgba,
   state,
   label,
 }: {
   colorHex: string;
+  lensColorHex?: string;
   glowRgba: string;
   state: LedEngineState;
   label: string;
@@ -225,29 +227,39 @@ function LedLamp({
 
   return (
     <span
-      className="relative inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+      className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full"
+      style={{
+        backgroundColor: 'rgba(15, 23, 42, 0.72)',
+        border: `1px solid ${
+          isRunning || isError || isCompleted
+            ? colorHex
+            : lensColorHex
+              ? `${lensColorHex}55`
+              : 'rgba(100,116,139,0.35)'
+        }`,
+      }}
       role="status"
       aria-label={label}
       title={label}
     >
       {(isRunning || isError) && (
         <span
-          className="absolute inset-0 rounded-full animate-led-ring"
+          className="absolute -inset-0.5 rounded-full animate-led-ring"
           style={{
             backgroundColor: colorHex,
           }}
         />
       )}
       <span
-        className={`relative block h-2.5 w-2.5 rounded-full border border-white/30 ${
+        className={`relative block h-2.5 w-2.5 rounded-full ${
           isRunning ? 'animate-led-pulse' : isError ? 'animate-led-error-flash' : ''
         }`}
         style={{
           backgroundColor: colorHex,
-          opacity: isSleeping ? 0.45 : 1,
+          opacity: isSleeping ? 0.5 : 1,
           boxShadow:
             isRunning || isCompleted || isError
-              ? `0 0 10px 2px ${glowRgba}, inset 0 1px 1px rgba(255,255,255,0.65)`
+              ? `0 0 11px 2px ${glowRgba}, inset 0 1px 1px rgba(255,255,255,0.7)`
               : 'inset 0 1px 1px rgba(255,255,255,0.2)',
         }}
       />
@@ -650,6 +662,7 @@ export function FiveCoreEnginesLed({
                   </div>
                   <LedLamp
                     colorHex={vis.ledHex}
+                    lensColorHex={spec.hex}
                     glowRgba={vis.glow}
                     state={engine.state}
                     label={`${engine.name} status: ${vis.label}`}
