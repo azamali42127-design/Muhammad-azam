@@ -767,6 +767,26 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         getJson("/api/search?q=$encoded")
     }
 
+    // --- Chhoti Rani Engine Suite Endpoints (Existing Big Rani APIs; no Browser Use/Playwright/Skyvern) ---
+    suspend fun getFailoverStatus(): JSONObject = getJson("/api/failover/status")
+    suspend fun checkFailover(): JSONObject = postJson("/api/failover/check", JSONObject())
+    suspend fun getProactiveIncidents(): JSONObject = getJson("/api/proactive/incidents")
+    suspend fun reportProactiveIncident(title: String, detail: String, severity: String = "warning"): JSONObject =
+        postJson(
+            "/api/proactive/incidents/report",
+            JSONObject()
+                .put("title", title)
+                .put("detail", detail)
+                .put("severity", severity)
+                .put("source", "chhoti_rani_android")
+        )
+
+    suspend fun getDailyReportToday(): JSONObject = getJson("/api/daily-report/today")
+    suspend fun getMonitors(): JSONObject = getJson("/api/monitors")
+    suspend fun getServers(): JSONObject = getJson("/api/servers")
+    suspend fun patchPreferences(patch: JSONObject): JSONObject = patchJson("/api/auth/preferences", patch)
+    suspend fun getDocuments(): JSONObject = getJson("/api/documents")
+
     suspend fun openLiveVoiceWebSocket(
         listener: WebSocketListener,
         language: RaniLanguage = RaniLanguage.HINDI

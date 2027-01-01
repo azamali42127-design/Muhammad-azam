@@ -126,9 +126,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.ranai.assistant.BuildConfig
 import com.ranai.assistant.core.AgentRouter
+import com.ranai.assistant.core.ChhotiRaniEngineSuite
+import com.ranai.assistant.core.EngineRuntimeState
+import com.ranai.assistant.core.EngineStatusReport
 import com.ranai.assistant.core.ErrorRecoveryEngine
 import com.ranai.assistant.core.LanguageEngine
 import com.ranai.assistant.core.MasterMindAgent
+import com.ranai.assistant.core.OwnerApprovalGate
 import com.ranai.assistant.core.PermissionManager
 import com.ranai.assistant.core.RaniLanguage
 import com.ranai.assistant.core.RaniPersonality
@@ -291,9 +295,25 @@ fun RaniComposeApp(
     val securityManager = remember { SecurityManager(context) }
     val apiClient = remember { RaniApiClient(securityManager) }
     val database = remember { RaniDatabase.getInstance(context) }
+    val engineSuite = remember { ChhotiRaniEngineSuite(context, securityManager, apiClient) }
+    var engineReports by remember { mutableStateOf<List<EngineStatusReport>>(engineSuite.initialSleepingList()) }
+    var enginesAuditing by remember { mutableStateOf(false) }
     val voiceEngine = remember { RaniVoiceEngine(context) }
     val liveAudioPlayer = remember { LiveAudioPlayer() }
     val liveMicStreamer = remember { LiveMicPcmStreamer() }
+
+    // Lightweight always-on monitors only (Server/RAM, Proactive Incident, Website Watcher).
+    // Runs on Dispatchers.IO and never touches mic, WebSocket, or Live Voice Call.
+    LaunchedEffect(isAuthenticated) {
+        while (isAuthenticated) {
+            runCatching {
+                val updates = engineSuite.runMonitorTick()
+                val updateMap = updates.associateBy { it.id }
+                engineReports = engineReports.map { updateMap[it.id] ?: it }
+            }
+            delay(25_000L)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -612,7 +632,7 @@ fun RaniComposeApp(
                             Triple("home", "Home", Icons.Default.Home),
                             Triple("chat", "Chat", Icons.Default.ChatBubble),
                             Triple("live_voice", "Call", Icons.Default.Call),
-                            Triple("master_mind", "Brain", Icons.Default.Psychology),
+                            Triple("engines", "Engines", Icons.Default.Psychology),
                             Triple("settings", "Settings", Icons.Default.Settings)
                         )
                         tabs.forEach { (route, label, icon) ->
@@ -1821,55 +1841,104 @@ fun RaniComposeApp(
                                 modifier = Modifier.weight(1f),
                                 placeholder = { Text("हिंदी में बोलें या लिखें (समाचार, मौसम, रेट, सर्च)...") }
                             )
+                            var pendingBigActionPrompt by remember { mutableStateOf<String?>(null) }
+                            var pendingBigActionReason by remember { mutableStateOf<String?>(null) }
+
+                            fun dispatchChatPrompt(prompt: String) {
+                                val lang = LanguageEngine.detect(prompt, selectedLanguage)
+                                val agent = AgentRouter.route(prompt)
+                                messages.add(
+                                    ComposeChatMsg(
+                                        id = UUID.randomUUID().toString(),
+                                        role = "user",
+                                        text = prompt,
+                                        language = lang,
+                                        agent = agent.title
+                                    )
+                                )
+                                scope.launch {
+                                    loading = true
+                                    errorText = null
+                                    // Wake only the routed agent/engine status while working, then return to sleeping
+                                    engineReports = engineReports.map {
+                                        if (it.id == "agent_${agent.name.lowercase()}") {
+                                            it.copy(state = EngineRuntimeState.CONNECTED, detail = "Running task...")
+                                        } else it
+                                    }
+                                    try {
+                                        val (newConvId, reply) = apiClient.sendChatMessage(
+                                            activeConversationId,
+                                            prompt,
+                                            selectedLanguage
+                                        )
+                                        if (!newConvId.isNullOrBlank()) activeConversationId = newConvId
+                                        val replyLang = LanguageEngine.detect(reply, lang)
+                                        messages.add(
+                                            ComposeChatMsg(
+                                                id = UUID.randomUUID().toString(),
+                                                role = "assistant",
+                                                text = reply,
+                                                language = replyLang,
+                                                agent = agent.title
+                                            )
+                                        )
+                                        if (autoSpeakReplies) {
+                                            speakSafely(reply, replyLang)
+                                        }
+                                    } catch (e: Exception) {
+                                        val msg = e.message.orEmpty()
+                                        if (msg.contains("401") || msg.contains("SESSION_EXPIRED")) {
+                                            isAuthenticated = false
+                                            navController.navigate("welcome") { popUpTo(0) { inclusive = true } }
+                                        }
+                                        reportErrorWithVoice(e, lang)
+                                    } finally {
+                                        engineReports = engineReports.map {
+                                            if (it.id == "agent_${agent.name.lowercase()}") {
+                                                it.copy(state = EngineRuntimeState.SLEEPING, detail = "Sleeping · task finished")
+                                            } else it
+                                        }
+                                        loading = false
+                                    }
+                                }
+                            }
+
+                            if (pendingBigActionPrompt != null && pendingBigActionReason != null) {
+                                AlertDialog(
+                                    onDismissRequest = {
+                                        pendingBigActionPrompt = null
+                                        pendingBigActionReason = null
+                                    },
+                                    title = { Text("Owner Confirmation Required") },
+                                    text = { Text(pendingBigActionReason!!) },
+                                    confirmButton = {
+                                        Button(onClick = {
+                                            val approvedPrompt = pendingBigActionPrompt!!
+                                            pendingBigActionPrompt = null
+                                            pendingBigActionReason = null
+                                            dispatchChatPrompt(approvedPrompt)
+                                        }) { Text("Confirm & Proceed") }
+                                    },
+                                    dismissButton = {
+                                        OutlinedButton(onClick = {
+                                            pendingBigActionPrompt = null
+                                            pendingBigActionReason = null
+                                        }) { Text("Cancel") }
+                                    }
+                                )
+                            }
+
                             IconButton(
                                 enabled = !loading && inputText.isNotBlank(),
                                 onClick = {
                                     val prompt = inputText.trim()
-                                    val lang = LanguageEngine.detect(prompt, selectedLanguage)
-                                    val agent = AgentRouter.route(prompt)
-                                    messages.add(
-                                        ComposeChatMsg(
-                                            id = UUID.randomUUID().toString(),
-                                            role = "user",
-                                            text = prompt,
-                                            language = lang,
-                                            agent = agent.title
-                                        )
-                                    )
                                     inputText = ""
-                                    scope.launch {
-                                        loading = true
-                                        errorText = null
-                                        try {
-                                            val (newConvId, reply) = apiClient.sendChatMessage(
-                                                activeConversationId,
-                                                prompt,
-                                                selectedLanguage
-                                            )
-                                            if (!newConvId.isNullOrBlank()) activeConversationId = newConvId
-                                            val replyLang = LanguageEngine.detect(reply, lang)
-                                            messages.add(
-                                                ComposeChatMsg(
-                                                    id = UUID.randomUUID().toString(),
-                                                    role = "assistant",
-                                                    text = reply,
-                                                    language = replyLang,
-                                                    agent = agent.title
-                                                )
-                                            )
-                                            if (autoSpeakReplies) {
-                                                speakSafely(reply, replyLang)
-                                            }
-                                        } catch (e: Exception) {
-                                            val msg = e.message.orEmpty()
-                                            if (msg.contains("401") || msg.contains("SESSION_EXPIRED")) {
-                                                isAuthenticated = false
-                                                navController.navigate("welcome") { popUpTo(0) { inclusive = true } }
-                                            }
-                                            reportErrorWithVoice(e, lang)
-                                        } finally {
-                                            loading = false
-                                        }
+                                    val approvalMsg = OwnerApprovalGate.evaluate(prompt)
+                                    if (approvalMsg != null) {
+                                        pendingBigActionPrompt = prompt
+                                        pendingBigActionReason = approvalMsg
+                                    } else {
+                                        dispatchChatPrompt(prompt)
                                     }
                                 }
                             ) {
@@ -2423,10 +2492,155 @@ fun RaniComposeApp(
                     }
                 }
 
+                composable("engines") {
+                    fun badgeColor(st: EngineRuntimeState): Color = when (st) {
+                        EngineRuntimeState.CONNECTED -> Color(0xFF10B981)
+                        EngineRuntimeState.MONITORING -> Color(0xFF06B6D4)
+                        EngineRuntimeState.SLEEPING -> Color(0xFF64748B)
+                        EngineRuntimeState.NEEDS_PERMISSION,
+                        EngineRuntimeState.NEEDS_AUTH,
+                        EngineRuntimeState.NEEDS_API_KEY,
+                        EngineRuntimeState.NOT_CONFIGURED -> Color(0xFFF59E0B)
+                        EngineRuntimeState.ERROR -> Color(0xFFF43F5E)
+                    }
+
+                    val enginesList = engineReports.filter { it.kind == "engine" }
+                    val agentsList = engineReports.filter { it.kind == "agent" }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Engines & Agents", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Real tested status only",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Button(
+                                    enabled = !enginesAuditing,
+                                    onClick = {
+                                        scope.launch {
+                                            enginesAuditing = true
+                                            runCatching {
+                                                engineReports = engineSuite.runFullRealAudit()
+                                            }
+                                            enginesAuditing = false
+                                        }
+                                    }
+                                ) {
+                                    Text(if (enginesAuditing) "Testing..." else "Run Real Test")
+                                }
+                            }
+                        }
+                        item {
+                            Text(
+                                "On-demand engines & agents sleep until Master/Orchestrator wakes them. Only the 3 monitors stay always on. Browser Use, Playwright & Skyvern remain server-only on Big Rani.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { navController.navigate("master_mind") }) {
+                                    Text("Memory & Gmail")
+                                }
+                                OutlinedButton(onClick = { navController.navigate("mobile_connect") }) {
+                                    Text("Server & Failover")
+                                }
+                            }
+                        }
+                        item {
+                            Text("Engines (${enginesList.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        items(enginesList, key = { it.id }) { item ->
+                            val col = badgeColor(item.state)
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                border = BorderStroke(1.dp, col.copy(alpha = 0.6f))
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${item.name}${if (item.reusedExisting) " (Reused)" else ""}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(col)
+                                            )
+                                            Text(item.state.label, fontSize = 10.sp, color = col, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    Text(
+                                        if (item.alwaysOn) "Always-on monitor · ${item.detail}" else item.detail,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    if (!item.error.isNullOrBlank()) {
+                                        Text(
+                                            "Error: ${item.error}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFF43F5E)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Spacer(Modifier.height(6.dp))
+                            Text("Agents (${agentsList.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        items(agentsList, key = { it.id }) { item ->
+                            val col = badgeColor(item.state)
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                border = BorderStroke(1.dp, col.copy(alpha = 0.55f))
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${item.name}${if (item.reusedExisting) " (Reused)" else " (New)"}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(item.state.label, fontSize = 10.sp, color = col, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text(item.detail, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 composable("mobile_connect") {
                     var healthResult by remember { mutableStateOf<String?>(null) }
                     var checking by remember { mutableStateOf(false) }
                     var backendInput by remember { mutableStateOf(apiClient.getBackendBaseUrl()) }
+                    var backupBackendInput by remember { mutableStateOf(securityManager.getBackupBackendUrl().orEmpty()) }
                     var screenReadPreview by remember { mutableStateOf<String?>(null) }
                     val wakePrefs = remember { context.getSharedPreferences("rani_prefs", Context.MODE_PRIVATE) }
                     var wakeWordEnabled by remember { mutableStateOf(wakePrefs.getBoolean("wake_word_enabled", false)) }
@@ -2455,6 +2669,13 @@ fun RaniComposeApp(
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                OutlinedTextField(
+                                    value = backupBackendInput,
+                                    onValueChange = { backupBackendInput = it },
+                                    label = { Text("Optional Backup Failover URL (HTTPS)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = {
                                         val cleaned = backendInput.trim().trimEnd('/')
@@ -2463,6 +2684,12 @@ fun RaniComposeApp(
                                             return@Button
                                         }
                                         securityManager.saveBackendBaseUrl(cleaned)
+                                        val cleanedBackup = backupBackendInput.trim().trimEnd('/')
+                                        if (cleanedBackup.isNotBlank() && cleanedBackup.startsWith("https://")) {
+                                            securityManager.saveBackupBackendUrl(cleanedBackup)
+                                        } else if (cleanedBackup.isBlank()) {
+                                            securityManager.saveBackupBackendUrl(null)
+                                        }
                                         apiClient.resetSession()
                                         healthResult = "Saved backend URL. Testing connection..."
                                         scope.launch {
@@ -2479,8 +2706,10 @@ fun RaniComposeApp(
                                     }) { Text("Save & Test") }
                                     OutlinedButton(onClick = {
                                         securityManager.saveBackendBaseUrl(null)
+                                        securityManager.saveBackupBackendUrl(null)
                                         apiClient.resetSession()
                                         backendInput = BuildConfig.BACKEND_BASE_URL
+                                        backupBackendInput = ""
                                         healthResult = "Reset to build default URL."
                                     }) { Text("Reset") }
                                 }

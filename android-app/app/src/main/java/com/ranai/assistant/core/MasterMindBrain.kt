@@ -37,16 +37,29 @@ enum class RaniPersonality(val label: String) {
     MOTIVATIONAL("Motivational")
 }
 
-enum class MasterMindAgent(val title: String, val requiresConsent: Boolean = false) {
-    RESEARCH("Research Agent"),
-    WRITING("Writing Agent"),
-    DOCUMENT("Document Agent"),
-    VOICE("Voice Agent"),
-    IMAGE("Image Agent"),
-    REMINDER("Reminder Agent"),
-    EMAIL("Email Agent", requiresConsent = true),
-    PLANNING("Planning Agent"),
-    DEVICE_INTEGRATION("Device Integration Agent", requiresConsent = true)
+enum class MasterMindAgent(
+    val title: String,
+    val requiresConsent: Boolean = false,
+    val reusedFromExisting: Boolean = true
+) {
+    // Existing 9 agents (reused — no duplicates)
+    RESEARCH("Research Agent", requiresConsent = false, reusedFromExisting = true),
+    WRITING("Writing Agent", requiresConsent = false, reusedFromExisting = true),
+    DOCUMENT("Document Agent", requiresConsent = false, reusedFromExisting = true),
+    VOICE("Voice Agent", requiresConsent = false, reusedFromExisting = true),
+    IMAGE("Image Agent", requiresConsent = false, reusedFromExisting = true),
+    REMINDER("Reminder Agent", requiresConsent = false, reusedFromExisting = true),
+    EMAIL("Email Agent", requiresConsent = true, reusedFromExisting = true),
+    PLANNING("Planning Agent", requiresConsent = false, reusedFromExisting = true),
+    DEVICE_INTEGRATION("Device Integration Agent", requiresConsent = true, reusedFromExisting = true),
+
+    // New 6 agents added to match Big Rani
+    COMPETITOR_ANALYSIS("Competitor Analysis Agent", requiresConsent = false, reusedFromExisting = false),
+    VIDEO_SCRIPTWRITER("Video Scriptwriter Agent", requiresConsent = false, reusedFromExisting = false),
+    VIDEO_EDITOR("Video Editor Agent", requiresConsent = false, reusedFromExisting = false),
+    AUTO_UPLOAD("Auto Upload Agent", requiresConsent = true, reusedFromExisting = false),
+    VISION_SEEING("Seeing Agent (Camera & Screen)", requiresConsent = false, reusedFromExisting = false),
+    ACTION_DOING("Doing Agent (Phone Actions)", requiresConsent = true, reusedFromExisting = false)
 }
 
 object LanguageEngine {
@@ -68,14 +81,37 @@ object LanguageEngine {
 object AgentRouter {
     fun route(prompt: String, hasImage: Boolean = false, hasDocument: Boolean = false): MasterMindAgent {
         if (hasDocument) return MasterMindAgent.DOCUMENT
-        if (hasImage) return MasterMindAgent.IMAGE
+        if (hasImage) return MasterMindAgent.VISION_SEEING
         val lower = prompt.lowercase()
         return when {
-            lower.contains("remind") || lower.contains("alarm") || lower.contains("yaad") -> MasterMindAgent.REMINDER
-            lower.contains("email") || lower.contains("gmail") -> MasterMindAgent.EMAIL
-            lower.contains("plan") || lower.contains("schedule") -> MasterMindAgent.PLANNING
-            lower.contains("weather") || lower.contains("location") || lower.contains("battery") -> MasterMindAgent.DEVICE_INTEGRATION
-            lower.contains("write") || lower.contains("summarize") || lower.contains("likho") -> MasterMindAgent.WRITING
+            lower.contains("upload") && (lower.contains("video") || lower.contains("youtube") || lower.contains("tiktok") || lower.contains("reel")) ->
+                MasterMindAgent.AUTO_UPLOAD
+            lower.contains("edit video") || lower.contains("video edit") || lower.contains("reel edit") || lower.contains("trim video") ->
+                MasterMindAgent.VIDEO_EDITOR
+            lower.contains("script") && (lower.contains("video") || lower.contains("youtube") || lower.contains("tiktok") || lower.contains("reel")) ->
+                MasterMindAgent.VIDEO_SCRIPTWRITER
+            lower.contains("competitor") || lower.contains("compare channel") || lower.contains("market analysis") || lower.contains("mukabla") ->
+                MasterMindAgent.COMPETITOR_ANALYSIS
+            lower.contains("read screen") || lower.contains("screen dekho") || lower.contains("what is on my screen") || lower.contains("camera") ->
+                MasterMindAgent.VISION_SEEING
+            lower.contains("tap ") || lower.contains("scroll") || lower.contains("open whatsapp") || lower.contains("send whatsapp") || lower.contains("open app") ->
+                MasterMindAgent.ACTION_DOING
+            lower.contains("voice") || lower.contains("speak") || lower.contains("call") || lower.contains("baat karo") ->
+                MasterMindAgent.VOICE
+            lower.contains("image") || lower.contains("photo") || lower.contains("draw") || lower.contains("tasveer") ->
+                MasterMindAgent.IMAGE
+            lower.contains("pdf") || lower.contains("document") || lower.contains("file") || lower.contains("resume") ->
+                MasterMindAgent.DOCUMENT
+            lower.contains("remind") || lower.contains("alarm") || lower.contains("yaad") ->
+                MasterMindAgent.REMINDER
+            lower.contains("email") || lower.contains("gmail") || lower.contains("mail bhejo") ->
+                MasterMindAgent.EMAIL
+            lower.contains("plan") || lower.contains("schedule") || lower.contains("roadmap") ->
+                MasterMindAgent.PLANNING
+            lower.contains("weather") || lower.contains("location") || lower.contains("battery") || lower.contains("mausam") ->
+                MasterMindAgent.DEVICE_INTEGRATION
+            lower.contains("write") || lower.contains("summarize") || lower.contains("likho") || lower.contains("draft") ->
+                MasterMindAgent.WRITING
             else -> MasterMindAgent.RESEARCH
         }
     }
@@ -115,6 +151,19 @@ class SecurityManager(context: Context) {
 
     fun getBackendBaseUrl(): String? = prefs.getString("backend_base_url", null)
 
+    fun saveBackupBackendUrl(url: String?) {
+        val cleaned = url?.trim()?.trimEnd('/')
+        prefs.edit().apply {
+            if (cleaned.isNullOrBlank() || !cleaned.startsWith("https://")) {
+                remove("backup_backend_url")
+            } else {
+                putString("backup_backend_url", cleaned)
+            }
+        }.apply()
+    }
+
+    fun getBackupBackendUrl(): String? = prefs.getString("backup_backend_url", null)
+
     fun saveUserProfile(name: String?, email: String?) {
         prefs.edit().apply {
             if (name.isNullOrBlank()) remove("user_name") else putString("user_name", name.trim())
@@ -151,6 +200,7 @@ class SecurityManager(context: Context) {
 
     fun clearAll() {
         val savedBackendUrl = getBackendBaseUrl()
+        val savedBackupUrl = getBackupBackendUrl()
         val savedLang = getLanguageCode()
         val savedPersonality = getPersonalityName()
         val savedAutoSpeak = getAutoSpeak(true)
@@ -158,6 +208,7 @@ class SecurityManager(context: Context) {
         prefs.edit().clear().apply()
         // Keep device-level server URL & UI prefs across sign-out
         if (!savedBackendUrl.isNullOrBlank()) saveBackendBaseUrl(savedBackendUrl)
+        if (!savedBackupUrl.isNullOrBlank()) saveBackupBackendUrl(savedBackupUrl)
         if (!savedLang.isNullOrBlank()) saveLanguageCode(savedLang)
         if (!savedPersonality.isNullOrBlank()) savePersonalityName(savedPersonality)
         saveAutoSpeak(savedAutoSpeak)
@@ -168,6 +219,43 @@ class SecurityManager(context: Context) {
 object PermissionManager {
     fun isGranted(context: Context, permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isAccessibilityEnabled(context: Context): Boolean {
+        return try {
+            com.ranai.assistant.services.RaniAccessibilityService.instance != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isNotificationListenerEnabled(context: Context): Boolean {
+        return try {
+            val flat = android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                "enabled_notification_listeners"
+            ).orEmpty()
+            flat.contains(context.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun auditAll(context: Context): Map<String, Boolean> {
+        val result = linkedMapOf(
+            "microphone" to isGranted(context, android.Manifest.permission.RECORD_AUDIO),
+            "camera" to isGranted(context, android.Manifest.permission.CAMERA),
+            "location" to isGranted(context, android.Manifest.permission.ACCESS_FINE_LOCATION),
+            "contacts" to isGranted(context, android.Manifest.permission.READ_CONTACTS),
+            "call_phone" to isGranted(context, android.Manifest.permission.CALL_PHONE),
+            "send_sms" to isGranted(context, android.Manifest.permission.SEND_SMS),
+            "accessibility" to isAccessibilityEnabled(context),
+            "notification_listener" to isNotificationListenerEnabled(context)
+        )
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            result["notifications"] = isGranted(context, android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return result
     }
 }
 
