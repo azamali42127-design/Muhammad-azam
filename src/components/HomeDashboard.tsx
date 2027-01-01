@@ -68,7 +68,7 @@ interface EngineBoxStatus {
 }
 
 interface CoreTeamEngineStatus {
-  id: 'listening' | 'understanding' | 'thinking' | 'command' | 'reply';
+  id: 'listening' | 'understanding' | 'feelings' | 'thinking' | 'command' | 'reply';
   name: string;
   subtitle: string;
   roleLabel: string;
@@ -445,7 +445,7 @@ export function HomeDashboard({
     let es: EventSource | null = null;
     let sseConnected = false;
     const token = getStoredToken();
-    const coreIds = new Set<string>(['listening', 'understanding', 'thinking', 'command', 'reply']);
+    const coreIds = new Set<string>(['listening', 'understanding', 'feelings', 'thinking', 'command', 'reply']);
 
     if (token && typeof EventSource !== 'undefined') {
       try {
@@ -885,6 +885,7 @@ export function HomeDashboard({
   const coreTeam: CoreTeamEngineStatus[] = status?.fiveCoreTeam ?? [
     { id: 'listening', name: 'Listening Engine', subtitle: 'Live speech & text input', roleLabel: 'Heard', state: 'sleeping', lastMessage: null, updatedAt: null },
     { id: 'understanding', name: 'Understanding Engine', subtitle: 'NLU & Context Mapper', roleLabel: 'Understood', state: 'sleeping', lastMessage: null, updatedAt: null },
+    { id: 'feelings', name: 'Feelings Engine', subtitle: 'Mood & emotional tone', roleLabel: 'Felt', state: 'sleeping', lastMessage: null, updatedAt: null },
     { id: 'thinking', name: 'Thinking Engine', subtitle: 'Reasoning & Dialogue Manager', roleLabel: 'Decided', state: 'sleeping', lastMessage: null, updatedAt: null },
     { id: 'command', name: 'Command Engine', subtitle: 'Master Mind & Action Orchestrator', roleLabel: 'Working', state: 'sleeping', lastMessage: null, updatedAt: null },
     { id: 'reply', name: 'Reply Engine', subtitle: 'Response Generator & Voice', roleLabel: 'Replying', state: 'sleeping', lastMessage: null, updatedAt: null },
@@ -900,7 +901,7 @@ export function HomeDashboard({
 
   const versionDisplay = status
     ? `v${status.version} (${status.versionCode})`
-    : 'v2.0.7 (207)';
+    : 'v2.0.8 (208)';
 
   return (
     <div className="relative flex min-h-[calc(100vh-5.5rem)] flex-col pb-32">

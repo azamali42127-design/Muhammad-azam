@@ -17,8 +17,8 @@ android {
         applicationId = "com.ranai.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 207
-        versionName = "2.0.7"
+        versionCode = 208
+        versionName = "2.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")

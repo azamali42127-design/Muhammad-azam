@@ -31,11 +31,17 @@ import { generateContentWithFallback, hasGeminiKey } from './masterMind.ts';
 import { getOnlineClients, getVoiceRemoteState, recordClientHeartbeat } from './voiceRemoteControl.ts';
 
 export const API_SCHEMA_VERSION = '2.1.0';
-export const APP_VERSION_NAME = '2.0.7';
-export const APP_VERSION_CODE = 207;
+export const APP_VERSION_NAME = '2.0.8';
+export const APP_VERSION_CODE = 208;
 
 export type LiveEngineVisualState = 'sleeping' | 'idle' | 'running' | 'completed' | 'error';
-export type CoreTeamEngineId = 'listening' | 'understanding' | 'thinking' | 'command' | 'reply';
+export type CoreTeamEngineId =
+  | 'listening'
+  | 'understanding'
+  | 'feelings'
+  | 'thinking'
+  | 'command'
+  | 'reply';
 
 export interface InterEngineMessage {
   id: string;
@@ -116,7 +122,109 @@ const ENGINE_MESSAGES: InterEngineMessage[] = [];
 const EXECUTION_FLOW: ExecutionFlowStep[] = [];
 const MAX_ENGINE_MESSAGES = 18;
 const MAX_EXECUTION_FLOW = 14;
-const CORE_TEAM_IDS = new Set<string>(['listening', 'understanding', 'thinking', 'command', 'reply']);
+const CORE_TEAM_IDS = new Set<string>([
+  'listening',
+  'understanding',
+  'feelings',
+  'thinking',
+  'command',
+  'reply',
+]);
+
+export function detectUserMoodLine(text: string): {
+  moodKey: 'happy' | 'tired' | 'stressed' | 'sad' | 'angry' | 'urgent' | 'neutral';
+  moodLine: string;
+  guidance: string;
+} {
+  const sample = String(text ?? '').trim().toLowerCase();
+  if (!sample) {
+    return {
+      moodKey: 'neutral',
+      moodLine: 'Mood: neutral · ready',
+      guidance: 'Keep a warm, calm, concise, and respectful tone.',
+    };
+  }
+  const hasAny = (patterns: RegExp[]) => patterns.some((re) => re.test(sample));
+
+  if (
+    hasAny([
+      /\b(angry|frustrated|annoyed|irritated|mad|furious|gussa|ghussa|naraz|bekaar|bakwas)\b/,
+      /غصہ|ناراض|بکواس|गुस्सा|नाराज़|नाराज/,
+    ])
+  ) {
+    return {
+      moodKey: 'angry',
+      moodLine: 'Mood: naraz · calm & soothing',
+      guidance: 'The user sounds frustrated or upset. Stay calm, empathetic, non-defensive, and give a direct helpful solution.',
+    };
+  }
+  if (
+    hasAny([
+      /\b(sad|upset|hurt|lonely|crying|depressed|heartbroken|udas|udaas|dukhi|rona|afsos)\b/,
+      /اداس|دکھی|رونا|افسوس|उदास|दुखी|अफ़सोस/,
+    ])
+  ) {
+    return {
+      moodKey: 'sad',
+      moodLine: 'Mood: udas · gentle & caring',
+      guidance: 'The user sounds sad or low. Respond gently with warmth, reassurance, and care.',
+    };
+  }
+  if (
+    hasAny([
+      /\b(stress|stressed|worried|anxious|tension|panic|stuck|pareshan|mushkil|dikkat|fiker|fikar)\b/,
+      /پریشان|ٹینشن|مشکل|فکر|परेशान|टेंशन|चिंता|मुश्किल/,
+    ])
+  ) {
+    return {
+      moodKey: 'stressed',
+      moodLine: 'Mood: pareshan · reassuring & clear',
+      guidance: 'The user seems worried or stressed. Reassure briefly and break the help into clear, simple steps.',
+    };
+  }
+  if (
+    hasAny([
+      /\b(tired|exhausted|sleepy|fatigued|drained|thak|thaka|thaki|neend|aram)\b/,
+      /تھک|نیند|آرام|थक|नींद|आराम/,
+    ])
+  ) {
+    return {
+      moodKey: 'tired',
+      moodLine: 'Mood: thaka hua · soft & brief',
+      guidance: 'The user seems tired. Keep your reply light, gentle, supportive, and extra concise.',
+    };
+  }
+  if (
+    hasAny([
+      /\b(urgent|asap|emergency|quickly|hurry|fast|jaldi|foran|abhi|turant)\b/,
+      /جلدی|فوراً|فورا|ابھی|जल्दी|तुरंत|अभी/,
+    ])
+  ) {
+    return {
+      moodKey: 'urgent',
+      moodLine: 'Mood: jaldi · fast & direct',
+      guidance: 'The user wants fast help. Lead immediately with the actionable answer and skip filler.',
+    };
+  }
+  if (
+    hasAny([
+      /\b(happy|great|awesome|wonderful|amazing|excited|love|thanks|thank you|khush|shukar|shukriya|mubarak|zabardast|badhiya|acha laga|accha laga)\b/,
+      /خوش|شکر|شکریہ|مبارک|زبردست|خوشی|खुश|धन्यवाद|शुक्रिया|मुबारक|ज़बरदस्त|बढ़िया/,
+    ])
+  ) {
+    return {
+      moodKey: 'happy',
+      moodLine: 'Mood: khush · warm & upbeat',
+      guidance: 'The user is in a positive mood. Match their warmth naturally with an encouraging, cheerful tone.',
+    };
+  }
+
+  return {
+    moodKey: 'neutral',
+    moodLine: 'Mood: neutral · calm & respectful',
+    guidance: 'Keep a natural, respectful, clear, and helpful tone.',
+  };
+}
 let memoryBusEvent: {
   status: LiveEngineVisualState;
   lastOp: 'read' | 'write' | 'ready';
@@ -441,6 +549,16 @@ export function getCommandCentreStatus(userId: string): CommandCentreStatus {
       roleLabel: 'Understood',
       ...(() => {
         const p = resolvePulseState('understanding', 'sleeping');
+        return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
+      })(),
+    },
+    {
+      id: 'feelings',
+      name: 'Feelings Engine',
+      subtitle: 'Mood & emotional tone',
+      roleLabel: 'Felt',
+      ...(() => {
+        const p = resolvePulseState('feelings', 'sleeping');
         return { state: p.state, lastMessage: p.message, updatedAt: p.updatedAt };
       })(),
     },

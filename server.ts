@@ -199,6 +199,7 @@ import {
   API_SCHEMA_VERSION,
   APP_VERSION_CODE,
   APP_VERSION_NAME,
+  detectUserMoodLine,
   getCommandCentreStatus,
   recordEnginePulse,
   recordInterEngineMessage,
@@ -1034,11 +1035,23 @@ async function startServer() {
         state: 'completed',
         message: userText ? `Heard: "${userText.slice(0, 48)}"` : 'Received attachment',
       });
+      const moodInfo = detectUserMoodLine(userText);
       recordEnginePulse({
         id: 'understanding',
         state: 'completed',
         message: `${collectivePacket.layers.conversational.detectedLanguage} · ${collectivePacket.layers.conversational.detectedTone}`,
       });
+      recordEnginePulse({
+        id: 'feelings',
+        state: 'running',
+        message: 'Reading emotional tone',
+      });
+      recordInterEngineMessage(
+        'understanding',
+        'feelings',
+        `Tone check: ${collectivePacket.layers.conversational.detectedTone}`,
+        'running',
+      );
       recordEnginePulse({
         id: 'nlu',
         state: 'completed',
@@ -1056,6 +1069,17 @@ async function startServer() {
         'completed',
       );
       recordEnginePulse({
+        id: 'feelings',
+        state: 'completed',
+        message: moodInfo.moodLine,
+      });
+      recordInterEngineMessage(
+        'feelings',
+        'thinking',
+        moodInfo.moodLine,
+        'completed',
+      );
+      recordEnginePulse({
         id: 'thinking',
         state: 'running',
         message: specialistNeeded ? 'Routing needed specialist engine' : 'Preparing direct reply',
@@ -1065,12 +1089,6 @@ async function startServer() {
         state: 'running',
         message: `Turn #${conv.messages.length}`,
       });
-      recordInterEngineMessage(
-        'understanding',
-        'thinking',
-        `Mood: ${collectivePacket.layers.conversational.detectedTone}`,
-        'running',
-      );
       if (specialistNeeded) {
         recordEnginePulse({ id: 'command', state: 'running', message: 'Assigning active task' });
         recordEnginePulse({ id: 'master_mind', state: 'running', message: 'Coordinating specialists' });
@@ -1106,6 +1124,9 @@ async function startServer() {
         collectiveContextBlock: collectivePacket.promptContextBlock,
       });
       const systemInstructionParts = [baseInstruction];
+      systemInstructionParts.push(
+        `[Feelings Engine · ${moodInfo.moodLine}]: ${moodInfo.guidance}`,
+      );
       if (hasImage && !imageEditIntent) {
         systemInstructionParts.push(
           `[Camera/Gallery Image Q&A]: The user attached a photo. Inspect the image accurately and answer concisely (2-3 short clear sentences) in natural Urdu script (اردو) when asked what is in it (e.g., "اس میں کیا ہے؟" / "इसमें क्या है?" / "is mein kya hai" / "what is in this?"), unless another output language is explicitly requested.`,
@@ -1395,9 +1416,12 @@ async function startServer() {
       });
 
       const detected = detectLanguage(transcript, langHint);
+      const voiceMood = detectUserMoodLine(transcript);
       recordEnginePulse({ id: 'listening', state: 'completed', message: `Heard: "${transcript.slice(0, 36)}"` });
       recordEnginePulse({ id: 'understanding', state: 'completed', message: `Language: ${detected}` });
+      recordEnginePulse({ id: 'feelings', state: 'completed', message: voiceMood.moodLine });
       recordInterEngineMessage('listening', 'understanding', `"${transcript.slice(0, 34)}"`, 'completed');
+      recordInterEngineMessage('understanding', 'feelings', voiceMood.moodLine, 'completed');
       res.json({ transcript, detectedLanguage: detected, mimeTypeUsed: String(mimeType) });
     } catch (err) {
       console.error('[voice/transcribe error]', err);
@@ -1640,8 +1664,11 @@ async function startServer() {
         timestamp: new Date().toISOString(),
       });
 
+      const voiceChatMood = detectUserMoodLine(transcript);
       recordEnginePulse({ id: 'listening', state: 'completed', message: `Heard: "${transcript.slice(0, 34)}"` });
       recordEnginePulse({ id: 'understanding', state: 'completed', message: `Language: ${detectedLang}` });
+      recordEnginePulse({ id: 'feelings', state: 'completed', message: voiceChatMood.moodLine });
+      recordInterEngineMessage('understanding', 'feelings', voiceChatMood.moodLine, 'completed');
       recordEnginePulse({ id: 'thinking', state: 'completed', message: 'Voice reply decided' });
       if (result.sources.length > 0 || assistantAttachments || navigationPayload || savedMemoryItem) {
         recordEnginePulse({ id: 'command', state: 'completed', message: assistantAttachments ? 'Image generated' : `${result.sources.length} sources` });
@@ -2858,8 +2885,10 @@ async function startServer() {
         : selectedAgent.systemPrompt;
 
     try {
+      const taskMood = detectUserMoodLine(cleanTask);
       recordEnginePulse({ id: 'listening', state: 'completed', message: `Task: "${cleanTask.slice(0, 34)}"` });
       recordEnginePulse({ id: 'understanding', state: 'completed', message: `Agent: ${selectedAgent.name}` });
+      recordEnginePulse({ id: 'feelings', state: 'completed', message: taskMood.moodLine });
       recordEnginePulse({ id: 'thinking', state: 'running', message: 'Planning specialist execution' });
       recordEnginePulse({ id: 'command', state: 'running', message: `Running ${selectedAgent.name}` });
       recordInterEngineMessage('thinking', 'command', selectedAgent.name, 'running');
@@ -4482,11 +4511,14 @@ async function startServer() {
               if ((content?.modelTurn?.parts?.length || content?.turnComplete) && liveInputTurnBuffer) {
                 const spokenText = liveInputTurnBuffer;
                 liveInputTurnBuffer = '';
+                const liveMood = detectUserMoodLine(spokenText);
                 recordEnginePulse({ id: 'listening', state: 'completed', message: `Heard: "${spokenText.slice(0, 36)}"` });
                 recordEnginePulse({ id: 'understanding', state: 'completed', message: 'Voice intent parsed' });
+                recordEnginePulse({ id: 'feelings', state: 'completed', message: liveMood.moodLine });
                 recordEnginePulse({ id: 'thinking', state: 'running', message: 'Formulating live voice response' });
                 recordInterEngineMessage('listening', 'understanding', `"${spokenText.slice(0, 34)}"`, 'completed');
-                recordInterEngineMessage('understanding', 'thinking', 'Live voice turn', 'running');
+                recordInterEngineMessage('understanding', 'feelings', liveMood.moodLine, 'completed');
+                recordInterEngineMessage('feelings', 'thinking', 'Live voice turn', 'running');
                 if (user.preferences.memoryEnabled) {
                   const spokenFact = detectExplicitMemoryFact(spokenText);
                   if (spokenFact) {

@@ -22,6 +22,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -438,11 +440,265 @@ fun RaniComposeApp() {
                 )
             }
         ) { padding ->
-            NavHost(
-                navController = navController,
-                startDestination = startRoute,
-                modifier = Modifier.padding(padding)
+            // Live 6-engine strip + lower active non-core cards (kept above NavHost so it stays visible on chat & live_voice)
+            val stripCoreOrder = remember {
+                listOf(
+                    "listening" to "Listening",
+                    "understanding" to "Understanding",
+                    "feelings" to "Feelings",
+                    "thinking" to "Thinking",
+                    "command" to "Command",
+                    "reply" to "Reply"
+                )
+            }
+            val stripCoreIdSet = remember { stripCoreOrder.map { it.first }.toSet() }
+            var stripCoreStates by remember { mutableStateOf<Map<String, Pair<String, String>>>(emptyMap()) }
+            var stripOtherAwake by remember { mutableStateOf<List<Triple<String, String, Pair<String, String>>>>(emptyList()) }
+
+            LaunchedEffect(isAuthenticated) {
+                while (isAuthenticated) {
+                    runCatching {
+                        val resp = apiClient.getCommandCentreStatus()
+                        val coreArr = resp.optJSONArray("fiveCoreTeam")
+                        val coreMap = mutableMapOf<String, Pair<String, String>>()
+                        if (coreArr != null) {
+                            for (i in 0 until coreArr.length()) {
+                                val obj = coreArr.optJSONObject(i) ?: continue
+                                val id = obj.optString("id")
+                                val st = obj.optString("state", "sleeping")
+                                val msg = obj.optString("lastMessage", "")
+                                if (id.isNotBlank()) coreMap[id] = st to msg
+                            }
+                        }
+                        val engArr = resp.optJSONArray("engines")
+                        val awakeList = mutableListOf<Triple<String, String, Pair<String, String>>>()
+                        if (engArr != null) {
+                            for (i in 0 until engArr.length()) {
+                                val obj = engArr.optJSONObject(i) ?: continue
+                                val id = obj.optString("id")
+                                if (id.isBlank() || id in stripCoreIdSet) continue
+                                val st = obj.optString("state", "sleeping")
+                                if (st == "running" || st == "completed" || st == "error") {
+                                    val name = obj.optString("name", id)
+                                    val detail = if (st == "error") {
+                                        obj.optString("error").ifBlank { obj.optString("lastMessage", "Error reported") }
+                                    } else {
+                                        obj.optString("lastMessage").ifBlank {
+                                            if (st == "completed") "Task completed" else "Working..."
+                                        }
+                                    }
+                                    awakeList.add(Triple(id, name, st to detail))
+                                }
+                            }
+                        }
+                        stripCoreStates = coreMap
+                        stripOtherAwake = awakeList.sortedBy {
+                            when (it.third.first) {
+                                "error" -> 0
+                                "running" -> 1
+                                else -> 2
+                            }
+                        }
+                    }
+                    delay(1800)
+                }
+            }
+
+            fun stripLedColor(state: String): Color = when (state) {
+                "running" -> Color(0xFF06B6D4) // Active cyan
+                "completed" -> Color(0xFF10B981) // Done green
+                "error" -> Color(0xFFF43F5E) // Error red
+                "idle" -> Color(0xFF64748B) // Waiting grey
+                else -> Color(0xFF334155) // Sleeping dark
+            }
+
+            Column(
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize()
             ) {
+                if (isAuthenticated && currentRoute != "welcome") {
+                    val isCompactCall = currentRoute == "live_voice"
+                    val activeCount = stripCoreStates.values.count { it.first == "running" } +
+                        stripOtherAwake.count { it.third.first == "running" }
+                    val feelingsLine = stripCoreStates["feelings"]?.second.orEmpty().trim()
+                    val visibleOtherCards = stripOtherAwake.take(2)
+                    val extraCount = (stripOtherAwake.size - visibleOtherCards.size).coerceAtLeast(0)
+
+                    Surface(
+                        tonalElevation = 2.dp,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (currentRoute != "home") {
+                                            navController.navigate("home") {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    }
+                                    .padding(
+                                        horizontal = 10.dp,
+                                        vertical = if (isCompactCall) 5.dp else 7.dp
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    stripCoreOrder.forEach { (id, label) ->
+                                        val st = stripCoreStates[id]?.first ?: "sleeping"
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(if (isCompactCall) 7.dp else 8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(stripLedColor(st))
+                                            )
+                                            Text(
+                                                text = label,
+                                                fontSize = if (isCompactCall) 10.sp else 11.sp,
+                                                fontWeight = if (st == "running" || st == "completed" || st == "error") {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
+                                                color = if (st == "running" || st == "completed" || st == "error") {
+                                                    stripLedColor(st)
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    stripOtherAwake.forEach { (_, name, pair) ->
+                                        val st = pair.first
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(stripLedColor(st))
+                                            )
+                                            Text(
+                                                text = name.replace(Regex("\\s*Engine$", RegexOption.IGNORE_CASE), ""),
+                                                fontSize = if (isCompactCall) 10.sp else 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = stripLedColor(st),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "$activeCount active",
+                                    fontSize = if (isCompactCall) 10.sp else 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (activeCount > 0) Color(0xFF06B6D4) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+
+                            // Lower section: ONLY 1-line Feelings detail text (no duplicate Feelings card) + 1–2 active non-core engine cards
+                            if (currentRoute != "home" && (feelingsLine.isNotEmpty() || visibleOtherCards.isNotEmpty())) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = if (isCompactCall) 3.dp else 5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (feelingsLine.isNotEmpty()) {
+                                        Text(
+                                            text = "Feelings: $feelingsLine",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (visibleOtherCards.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            visibleOtherCards.forEach { (_, name, pair) ->
+                                                val (st, detail) = pair
+                                                val led = stripLedColor(st)
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, led.copy(alpha = 0.65f)),
+                                                    color = led.copy(alpha = 0.08f),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = name,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = detail,
+                                                                fontSize = 10.sp,
+                                                                color = if (st == "error") Color(0xFFF43F5E) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .clip(CircleShape)
+                                                                .background(led)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (extraCount > 0) {
+                                                Text(
+                                                    text = "+$extraCount",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = startRoute,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
                 composable("welcome") {
                     var isSignUpMode by remember { mutableStateOf(false) }
                     var fullName by remember { mutableStateOf("") }
@@ -2028,6 +2284,7 @@ fun RaniComposeApp() {
                             }
                         }) { Text("Sign Out") }
                     }
+                }
                 }
             }
         }

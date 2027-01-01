@@ -6,12 +6,13 @@ import {
   Cpu,
   Ear,
   GitBranch,
+  Heart,
   MessageSquare,
   Radio,
 } from 'lucide-react';
 
 export type LedEngineState = 'sleeping' | 'idle' | 'running' | 'completed' | 'error';
-export type CoreEngineId = 'listening' | 'understanding' | 'thinking' | 'command' | 'reply';
+export type CoreEngineId = 'listening' | 'understanding' | 'feelings' | 'thinking' | 'command' | 'reply';
 
 export interface CoreTeamEngineData {
   id: CoreEngineId;
@@ -76,6 +77,17 @@ export const CORE_ENGINE_LED_SPECS: Record<CoreEngineId, EngineLedSpec> = {
     textActive: 'text-purple-700 dark:text-purple-300',
     iconBgActive: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
   },
+  feelings: {
+    id: 'feelings',
+    shortName: 'Feelings',
+    colorName: 'Sky Cyan',
+    hex: '#06b6d4',
+    glowRgba: 'rgba(6, 182, 212, 0.72)',
+    borderActive: 'border-cyan-400/90 dark:border-cyan-400/80',
+    surfaceActive: 'bg-cyan-50/90 dark:bg-cyan-950/35',
+    textActive: 'text-cyan-700 dark:text-cyan-300',
+    iconBgActive: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300',
+  },
   thinking: {
     id: 'thinking',
     shortName: 'Thinking',
@@ -114,12 +126,13 @@ export const CORE_ENGINE_LED_SPECS: Record<CoreEngineId, EngineLedSpec> = {
 const CORE_ICON_MAP = {
   listening: Ear,
   understanding: Brain,
+  feelings: Heart,
   thinking: GitBranch,
   command: Cpu,
   reply: MessageSquare,
 } as const;
 
-const ORDERED_IDS: CoreEngineId[] = ['listening', 'understanding', 'thinking', 'command', 'reply'];
+const ORDERED_IDS: CoreEngineId[] = ['listening', 'understanding', 'feelings', 'thinking', 'command', 'reply'];
 
 function getStateVisual(spec: EngineLedSpec, state: LedEngineState) {
   switch (state) {
@@ -289,7 +302,7 @@ function FlowConduit({
     <svg
       viewBox={viewBox}
       className={`pointer-events-none shrink-0 overflow-visible ${
-        orientation === 'horizontal' ? 'hidden h-6 w-8 md:block' : 'block h-5 w-6 md:hidden'
+        orientation === 'horizontal' ? 'hidden h-6 w-6 lg:block' : 'block h-5 w-6 lg:hidden'
       }`}
       aria-hidden="true"
     >
@@ -419,11 +432,12 @@ export function FiveCoreEnginesLed({
     engineMessages.find((m) => m.from === fromId && m.to === toId);
 
   const masterLines = [
-    { idx: 0, x: 100, eng: orderedTeam[0] },
-    { idx: 1, x: 300, eng: orderedTeam[1] },
-    { idx: 2, x: 500, eng: orderedTeam[2] },
-    { idx: 3, x: 700, eng: orderedTeam[3] },
-    { idx: 4, x: 900, eng: orderedTeam[4] },
+    { idx: 0, x: 83, eng: orderedTeam[0] },
+    { idx: 1, x: 250, eng: orderedTeam[1] },
+    { idx: 2, x: 417, eng: orderedTeam[2] },
+    { idx: 3, x: 583, eng: orderedTeam[3] },
+    { idx: 4, x: 750, eng: orderedTeam[4] },
+    { idx: 5, x: 917, eng: orderedTeam[5] },
   ];
 
   const streamLabel =
@@ -435,17 +449,17 @@ export function FiveCoreEnginesLed({
 
   return (
     <section
-      aria-label="Master Mind and Five Core Engines Live LED System"
+      aria-label="Master Mind and Six Core Engines Live LED System"
       className="rounded-2xl border border-slate-200 bg-white/85 p-3.5 sm:p-4 dark:border-slate-800/90 dark:bg-[#071022]/90"
     >
       {/* Header row: title + real active connection text + legend */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-slate-800/80">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
-            Five Core Engines · Live LED Flow
+            Core Engines · Live LED Flow
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Listening → Understanding → Thinking → Command → Reply
+            Listening → Understanding → Feelings → Thinking → Command → Reply
             <span className="mx-1.5" aria-hidden="true">·</span>
             <span
               className={
@@ -532,7 +546,7 @@ export function FiveCoreEnginesLed({
                     : `Active: ${activeEngine.name} · ${activeEngine.lastMessage || 'Processing'}`
                   : masterState === 'completed'
                     ? 'Task sequence completed — returning engines to sleep'
-                    : 'Coordinating all 5 core engines from live backend events'}
+                    : 'Coordinating all 6 core engines from live backend events'}
               </div>
             </div>
           </div>
@@ -610,8 +624,8 @@ export function FiveCoreEnginesLed({
         </div>
       </div>
 
-      {/* FIVE CORE ENGINE LED CARDS + LIVE FLOW CONDUITS */}
-      <div className="grid grid-cols-1 gap-1.5 md:grid-cols-5 md:gap-0 md:items-stretch">
+      {/* SIX CORE ENGINE LED CARDS + LIVE FLOW CONDUITS */}
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 lg:gap-0 lg:items-stretch">
         {orderedTeam.map((engine, idx) => {
           const spec = CORE_ENGINE_LED_SPECS[engine.id];
           const vis = getStateVisual(spec, engine.state);

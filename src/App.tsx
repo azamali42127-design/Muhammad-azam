@@ -26,6 +26,7 @@ import { listFirestoreMemories } from './firestoreMemory';
 import { AuthScreens } from './components/AuthScreens';
 import { AvatarScreen, ChatScreen, LiveVoiceScreen } from './components/ChatAndVoiceScreens';
 import { HomeDashboard } from './components/HomeDashboard';
+import { LiveEngineStrip } from './components/LiveEngineStrip';
 import { IntelligenceAndToolsScreens } from './components/IntelligenceAndToolsScreens';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { FailoverStatusBanner, QuotaCooldownBanner } from './components/SafetyAndQuota';
@@ -816,6 +817,13 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Always-visible 6-engine live LED strip + lower active non-core engine cards */}
+      <LiveEngineStrip
+        compact={screen === 'live_voice'}
+        onOpenCommandCentre={() => navigate('home')}
+        showLowerSection={screen !== 'home'}
+      />
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-4 space-y-4">
