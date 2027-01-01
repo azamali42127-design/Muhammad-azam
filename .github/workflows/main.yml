@@ -1,31 +1,103 @@
-name: Android APK Build
+name: Android Native APK Build
 
 on:
   push:
     branches: [ main ]
-    workflow_dispatch:
+  workflow_dispatch:
+    inputs:
+      backend_base_url:
+        description: "Optional HTTPS backend URL override (e.g. https://your-app.up.railway.app)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      BACKEND_URL: ${{ inputs.backend_base_url || vars.RANI_BACKEND_BASE_URL || secrets.RANI_BACKEND_BASE_URL }}
 
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        distribution: temurin
-        java-version: 17
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
 
-    - name: Build Debug APK
-      working-directory: android-app
-      run: gradle assembleDebug --stacktrace --no-daemon
+      - name: Set up Android SDK (API 35)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-    - name: Upload APK Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: app-debug-apk
-        path: '**/build/outputs/apk/debug/*.apk'
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
 
+      - name: Check Release Signing Secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.RANI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RANI_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RANI_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/rani-release.jks"
+            echo "keystore_path=${RUNNER_TEMP}/rani-release.jks" >> "$GITHUB_OUTPUT"
+            echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Release signing secrets (ANDROID_KEYSTORE_BASE64, RANI_KEYSTORE_PASSWORD, RANI_KEY_ALIAS, RANI_KEY_PASSWORD) are not set. Building signed debug APK artifact instead."
+            echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.has_release_signing == 'true'
+        working-directory: android-app
+        env:
+          RANI_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RANI_KEYSTORE_PASSWORD: ${{ secrets.RANI_KEYSTORE_PASSWORD }}
+          RANI_KEY_ALIAS: ${{ secrets.RANI_KEY_ALIAS }}
+          RANI_KEY_PASSWORD: ${{ secrets.RANI_KEY_PASSWORD }}
+        run: |
+          GRADLE_ARGS=(assembleRelease --stacktrace --no-daemon)
+          if [ -n "${BACKEND_URL}" ]; then
+            GRADLE_ARGS+=(-PRANI_BACKEND_BASE_URL="${BACKEND_URL}")
+          fi
+          gradle "${GRADLE_ARGS[@]}"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Signed Release APK
+        if: steps.signing.outputs.has_release_signing == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rani-ai-native-release-apk
+          path: android-app/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
+
+      - name: Build Debug APK (fallback when release keystore secrets are absent)
+        if: steps.signing.outputs.has_release_signing != 'true'
+        working-directory: android-app
+        run: |
+          GRADLE_ARGS=(assembleDebug --stacktrace --no-daemon)
+          if [ -n "${BACKEND_URL}" ]; then
+            GRADLE_ARGS+=(-PRANI_BACKEND_BASE_URL="${BACKEND_URL}")
+          fi
+          gradle "${GRADLE_ARGS[@]}"
+
+      - name: Upload Debug APK
+        if: steps.signing.outputs.has_release_signing != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rani-ai-native-debug-apk
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/rani-release.jks"

@@ -28,10 +28,34 @@ import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+data class VerifiedMemorySave(
+    val ok: Boolean,
+    val id: String?,
+    val savedValue: String,
+    val readBackValue: String?,
+    val errorCode: String? = null,
+    val errorReason: String? = null
+)
+
 class RaniApiClient(private val securityManager: SecurityManager) {
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
-    private val baseUrl = BuildConfig.BACKEND_BASE_URL.trimEnd('/')
-    private val baseHttpUrl: HttpUrl? = baseUrl.toHttpUrlOrNull()
+
+    private fun resolveBaseUrl(): String {
+        val override = securityManager.getBackendBaseUrl()?.trim()?.trimEnd('/')
+        if (!override.isNullOrBlank() && override.startsWith("https://")) {
+            return override
+        }
+        return BuildConfig.BACKEND_BASE_URL.trimEnd('/')
+    }
+
+    private val baseUrl: String
+        get() = resolveBaseUrl()
+
+    private val baseHttpUrl: HttpUrl?
+        get() = resolveBaseUrl().toHttpUrlOrNull()
+
+    @Volatile
+    private var lastPrimedUrl: String? = null
 
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -57,7 +81,8 @@ class RaniApiClient(private val securityManager: SecurityManager) {
                     result.addAll(existing)
                 }
             }
-            if (baseHttpUrl != null && url.host == baseHttpUrl.host && url.host.endsWith(".run.app")) {
+            val currentHttp = baseHttpUrl
+            if (currentHttp != null && url.host == currentHttp.host && url.host.endsWith(".run.app")) {
                 if (result.none { it.name == "aistudio_auth_flow_test" }) {
                     result.add(
                         Cookie.Builder()
@@ -178,11 +203,19 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         }
     }
 
+    fun resetSession() {
+        sessionPrimed = false
+        lastPrimedUrl = null
+        cookieStore.clear()
+    }
+
     private fun ensureBackendCookieSession(force: Boolean = false) {
+        val current = baseUrl
         validateBackendUrl()
-        if (sessionPrimed && !force) return
-        if (force) {
+        if (sessionPrimed && !force && lastPrimedUrl == current) return
+        if (force || lastPrimedUrl != current) {
             sessionPrimed = false
+            lastPrimedUrl = null
             baseHttpUrl?.host?.let { cookieStore.remove(it) }
         }
 
@@ -190,7 +223,7 @@ class RaniApiClient(private val securityManager: SecurityManager) {
         var lastError: Throwable? = null
         for (attempt in 1..3) {
             val req = Request.Builder()
-                .url("$baseUrl/api/health")
+                .url("$current/api/health")
                 .header("Accept", "application/json")
                 .header("X-Requested-With", "com.ranai.assistant")
                 .get()
@@ -205,6 +238,7 @@ class RaniApiClient(private val securityManager: SecurityManager) {
                             val json = JSONObject(raw)
                             if (json.has("ok") || json.has("status")) {
                                 sessionPrimed = true
+                                lastPrimedUrl = current
                                 lastHealthyAtMs = System.currentTimeMillis()
                                 return
                             }
@@ -543,6 +577,83 @@ class RaniApiClient(private val securityManager: SecurityManager) {
 
     suspend fun deleteMemory(id: String): JSONObject =
         deleteJson("/api/memory/${URLEncoder.encode(id, "UTF-8")}")
+
+    suspend fun getMemoryById(id: String): JSONObject =
+        getJson("/api/memory/${URLEncoder.encode(id, "UTF-8")}")
+
+    suspend fun saveAndVerifyMemory(
+        key: String,
+        value: String,
+        category: String = "preference",
+        approved: Boolean = true,
+        id: String? = null
+    ): VerifiedMemorySave = withContext(Dispatchers.IO) {
+        try {
+            val saveResp = saveMemory(key = key, value = value, category = category, approved = approved, id = id)
+            val memObj = saveResp.optJSONObject("memory") ?: saveResp.optJSONObject("item")
+            val savedId = memObj?.optString("id")?.takeIf { it.isNotBlank() }
+                ?: saveResp.optString("id").takeIf { it.isNotBlank() }
+                ?: id
+
+            var readBack: String? = null
+            if (!savedId.isNullOrBlank()) {
+                readBack = try {
+                    val fetched = getMemoryById(savedId)
+                    (fetched.optJSONObject("memory") ?: fetched).optString("value").takeIf { it.isNotBlank() }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (readBack == null) {
+                val listResp = getMemories()
+                val arr = listResp.optJSONArray("memories") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val rowId = row.optString("id")
+                    val rowVal = row.optString("value")
+                    if ((!savedId.isNullOrBlank() && rowId == savedId) || rowVal.equals(value.trim(), ignoreCase = true)) {
+                        readBack = rowVal
+                        break
+                    }
+                }
+            }
+
+            if (readBack != null && readBack.trim().equals(value.trim(), ignoreCase = true)) {
+                VerifiedMemorySave(
+                    ok = true,
+                    id = savedId,
+                    savedValue = value.trim(),
+                    readBackValue = readBack.trim()
+                )
+            } else {
+                VerifiedMemorySave(
+                    ok = false,
+                    id = savedId,
+                    savedValue = value.trim(),
+                    readBackValue = readBack,
+                    errorCode = "READ_BACK_MISMATCH",
+                    errorReason = "Write succeeded but server read-back did not confirm the exact saved fact."
+                )
+            }
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            val code = when {
+                msg.contains("401") || msg.contains("SESSION_EXPIRED") -> "AUTH_REQUIRED"
+                msg.contains("404") -> "HTTP_404"
+                msg.contains("TIMEOUT") -> "TIMEOUT_ERROR"
+                msg.contains("INTERNET") -> "INTERNET_ERROR"
+                else -> "MEMORY_SAVE_FAILED"
+            }
+            VerifiedMemorySave(
+                ok = false,
+                id = id,
+                savedValue = value.trim(),
+                readBackValue = null,
+                errorCode = code,
+                errorReason = msg.ifBlank { "Unable to save and verify memory on server." }
+            )
+        }
+    }
 
     suspend fun syncMemories(memories: JSONArray): JSONObject =
         postJson("/api/memory/sync", JSONObject().put("memories", memories))

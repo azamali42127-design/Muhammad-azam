@@ -102,8 +102,66 @@ class SecurityManager(context: Context) {
 
     fun getSessionToken(): String? = prefs.getString("session_token", null)
 
+    fun saveBackendBaseUrl(url: String?) {
+        val cleaned = url?.trim()?.trimEnd('/')
+        prefs.edit().apply {
+            if (cleaned.isNullOrBlank() || !cleaned.startsWith("https://")) {
+                remove("backend_base_url")
+            } else {
+                putString("backend_base_url", cleaned)
+            }
+        }.apply()
+    }
+
+    fun getBackendBaseUrl(): String? = prefs.getString("backend_base_url", null)
+
+    fun saveUserProfile(name: String?, email: String?) {
+        prefs.edit().apply {
+            if (name.isNullOrBlank()) remove("user_name") else putString("user_name", name.trim())
+            if (email.isNullOrBlank()) remove("user_email") else putString("user_email", email.trim())
+        }.apply()
+    }
+
+    fun getUserName(): String? = prefs.getString("user_name", null)
+    fun getUserEmail(): String? = prefs.getString("user_email", null)
+
+    fun saveLanguageCode(code: String) {
+        prefs.edit().putString("preferred_language", code).apply()
+    }
+
+    fun getLanguageCode(): String? = prefs.getString("preferred_language", null)
+
+    fun savePersonalityName(name: String) {
+        prefs.edit().putString("personality", name).apply()
+    }
+
+    fun getPersonalityName(): String? = prefs.getString("personality", null)
+
+    fun saveAutoSpeak(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_speak", enabled).apply()
+    }
+
+    fun getAutoSpeak(default: Boolean = true): Boolean = prefs.getBoolean("auto_speak", default)
+
+    fun saveDarkMode(enabled: Boolean) {
+        prefs.edit().putBoolean("dark_mode", enabled).apply()
+    }
+
+    fun getDarkMode(default: Boolean = true): Boolean = prefs.getBoolean("dark_mode", default)
+
     fun clearAll() {
+        val savedBackendUrl = getBackendBaseUrl()
+        val savedLang = getLanguageCode()
+        val savedPersonality = getPersonalityName()
+        val savedAutoSpeak = getAutoSpeak(true)
+        val savedDarkMode = getDarkMode(true)
         prefs.edit().clear().apply()
+        // Keep device-level server URL & UI prefs across sign-out
+        if (!savedBackendUrl.isNullOrBlank()) saveBackendBaseUrl(savedBackendUrl)
+        if (!savedLang.isNullOrBlank()) saveLanguageCode(savedLang)
+        if (!savedPersonality.isNullOrBlank()) savePersonalityName(savedPersonality)
+        saveAutoSpeak(savedAutoSpeak)
+        saveDarkMode(savedDarkMode)
     }
 }
 

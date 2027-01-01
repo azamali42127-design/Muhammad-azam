@@ -135,3 +135,112 @@ class RaniVoiceEngine(private val context: Context) {
         }
     }
 }
+
+/**
+ * Native 16kHz mono PCM16 microphone capture for real-time full-duplex Live Voice WebSocket calls.
+ * Matches backend /ws/live contract: {"audio":"<base64 pcm16le>"} at audio/pcm;rate=16000.
+ */
+class LiveMicPcmStreamer {
+    @Volatile
+    private var recording = false
+    private var recordThread: Thread? = null
+    private var audioRecord: android.media.AudioRecord? = null
+
+    fun isRunning(): Boolean = recording
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun start(
+        onPcmChunkBase64: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (recording) return
+        val sampleRate = 16000
+        val channel = android.media.AudioFormat.CHANNEL_IN_MONO
+        val encoding = android.media.AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = android.media.AudioRecord.getMinBufferSize(sampleRate, channel, encoding)
+            .coerceAtLeast(3200)
+        val bufferSize = minBuf * 2
+
+        val recorder = try {
+            android.media.AudioRecord(
+                android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                sampleRate,
+                channel,
+                encoding,
+                bufferSize
+            )
+        } catch (e: Exception) {
+            onError("Microphone initialization failed: ${e.message ?: "unknown error"}")
+            return
+        }
+
+        if (recorder.state != android.media.AudioRecord.STATE_INITIALIZED) {
+            try { recorder.release() } catch (_: Exception) {}
+            onError("Microphone could not initialize for live voice call.")
+            return
+        }
+
+        audioRecord = recorder
+        recording = true
+        try {
+            recorder.startRecording()
+        } catch (e: Exception) {
+            recording = false
+            try { recorder.release() } catch (_: Exception) {}
+            audioRecord = null
+            onError("Microphone failed to start: ${e.message ?: "permission denied"}")
+            return
+        }
+
+        recordThread = Thread({
+            val chunk = ByteArray(3200) // ~100ms of 16kHz mono PCM16
+            try {
+                while (recording) {
+                    val read = recorder.read(chunk, 0, chunk.size)
+                    if (read > 0) {
+                        val b64 = android.util.Base64.encodeToString(
+                            chunk,
+                            0,
+                            read,
+                            android.util.Base64.NO_WRAP
+                        )
+                        onPcmChunkBase64(b64)
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            } catch (e: Exception) {
+                if (recording) {
+                    onError("Live mic stream interrupted: ${e.message ?: "error"}")
+                }
+            } finally {
+                try {
+                    if (recorder.recordingState == android.media.AudioRecord.RECORDSTATE_RECORDING) {
+                        recorder.stop()
+                    }
+                } catch (_: Exception) {}
+                try { recorder.release() } catch (_: Exception) {}
+                if (audioRecord === recorder) audioRecord = null
+                recording = false
+            }
+        }, "RaniLiveMicPcm").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stop() {
+        recording = false
+        val t = recordThread
+        recordThread = null
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {}
+        try {
+            t?.join(400)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+}
+

@@ -10,6 +10,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -81,14 +83,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -122,6 +134,12 @@ import com.ranai.assistant.core.RaniLanguage
 import com.ranai.assistant.core.RaniPersonality
 import com.ranai.assistant.core.SecurityManager
 import com.ranai.assistant.data.RaniApiClient
+import androidx.core.content.FileProvider
+import com.ranai.assistant.data.MemoryEntity
+import com.ranai.assistant.data.RaniDatabase
+import com.ranai.assistant.services.RaniAccessibilityService
+import com.ranai.assistant.services.RaniWakeWordService
+import com.ranai.assistant.voice.LiveMicPcmStreamer
 import com.ranai.assistant.voice.RaniVoiceEngine
 import com.ranai.assistant.voice.RaniVoiceForegroundService
 import com.ranai.assistant.worker.ReminderWorker
@@ -133,6 +151,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -235,27 +254,65 @@ private class LiveAudioPlayer {
     }
 }
 
+private fun readDocumentSummary(context: Context, uri: Uri): Pair<String, String?> {
+    var displayName = "document"
+    try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) displayName = c.getString(idx) ?: displayName
+            }
+        }
+    } catch (_: Exception) {}
+    val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+    if (mime.startsWith("image/")) {
+        return displayName to uriToDataUrl(context, uri)
+    }
+    val textSnippet = try {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+            val buf = CharArray(4000)
+            val count = reader.read(buf, 0, buf.size)
+            if (count > 0) String(buf, 0, count) else ""
+        }
+    } catch (_: Exception) {
+        null
+    }
+    return displayName to textSnippet
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RaniComposeApp() {
+fun RaniComposeApp(
+    startLiveCallRequested: Boolean = false,
+    onStartLiveCallConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val securityManager = remember { SecurityManager(context) }
     val apiClient = remember { RaniApiClient(securityManager) }
+    val database = remember { RaniDatabase.getInstance(context) }
     val voiceEngine = remember { RaniVoiceEngine(context) }
     val liveAudioPlayer = remember { LiveAudioPlayer() }
+    val liveMicStreamer = remember { LiveMicPcmStreamer() }
 
     DisposableEffect(Unit) {
         onDispose {
+            liveMicStreamer.stop()
             voiceEngine.release()
             liveAudioPlayer.release()
         }
     }
 
-    var darkMode by remember { mutableStateOf(true) }
-    var selectedLanguage by remember { mutableStateOf(RaniLanguage.HINDI) }
-    var autoSpeakReplies by remember { mutableStateOf(true) }
-    var personality by remember { mutableStateOf(RaniPersonality.WARM) }
+    var darkMode by remember { mutableStateOf(securityManager.getDarkMode(true)) }
+    var selectedLanguage by remember {
+        val savedCode = securityManager.getLanguageCode()
+        mutableStateOf(RaniLanguage.entries.firstOrNull { it.code == savedCode } ?: RaniLanguage.HINDI)
+    }
+    var autoSpeakReplies by remember { mutableStateOf(securityManager.getAutoSpeak(true)) }
+    var personality by remember {
+        val savedName = securityManager.getPersonalityName()
+        mutableStateOf(RaniPersonality.entries.firstOrNull { it.name == savedName } ?: RaniPersonality.WARM)
+    }
     var isAuthenticated by remember { mutableStateOf(securityManager.getSessionToken() != null) }
 
     val colorScheme = if (darkMode) {
@@ -415,6 +472,106 @@ fun RaniComposeApp() {
             }
         }
 
+        LaunchedEffect(startLiveCallRequested, isAuthenticated) {
+            if (startLiveCallRequested) {
+                onStartLiveCallConsumed()
+                if (isAuthenticated) {
+                    navController.navigate("live_voice") { launchSingleTop = true }
+                }
+            }
+        }
+
+        var pendingCameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
+        val fullCameraLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.TakePicture()
+        ) { saved ->
+            val photoUri = pendingCameraPhotoUri
+            pendingCameraPhotoUri = null
+            if (saved && photoUri != null) {
+                val promptSnapshot = inputText.trim()
+                inputText = ""
+                scope.launch {
+                    val dataUrl = withContext(Dispatchers.IO) { uriToDataUrl(context, photoUri) }
+                    if (dataUrl == null) {
+                        reportMessageWithVoice("कैमरे की तस्वीर पढ़ी नहीं जा सकी।", selectedLanguage)
+                    } else {
+                        analyzeImageDataUrl(dataUrl, promptSnapshot)
+                    }
+                }
+            }
+        }
+
+        fun launchFullResCamera() {
+            try {
+                val photoFile = File.createTempFile("rani_cam_", ".jpg", context.externalCacheDir ?: context.cacheDir)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+                pendingCameraPhotoUri = uri
+                fullCameraLauncher.launch(uri)
+            } catch (e: Exception) {
+                pendingCameraPhotoUri = null
+                cameraLauncher.launch(null)
+            }
+        }
+
+        val documentLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                val promptSnapshot = inputText.trim()
+                inputText = ""
+                scope.launch {
+                    val (docName, payload) = withContext(Dispatchers.IO) { readDocumentSummary(context, uri) }
+                    if (payload == null) {
+                        reportMessageWithVoice("फ़ाइल पढ़ी नहीं जा सकी: $docName", selectedLanguage)
+                    } else if (payload.startsWith("data:image/")) {
+                        analyzeImageDataUrl(payload, promptSnapshot.ifBlank { "इस तस्वीर ($docName) को समझाइए।" })
+                    } else {
+                        val combined = "${promptSnapshot.ifBlank { "इस दस्तावेज़ का सारांश बताएं" }}\n\n[File: $docName]\n$payload"
+                        val lang = LanguageEngine.detect(combined, selectedLanguage)
+                        messages.add(
+                            ComposeChatMsg(
+                                id = UUID.randomUUID().toString(),
+                                role = "user",
+                                text = "[फ़ाइल / File: $docName] ${promptSnapshot.ifBlank { "सारांश बताएं" }}",
+                                language = lang,
+                                agent = MasterMindAgent.DOCUMENT.title
+                            )
+                        )
+                        loading = true
+                        errorText = null
+                        try {
+                            val (newConvId, reply) = apiClient.sendChatMessage(activeConversationId, combined, selectedLanguage)
+                            if (!newConvId.isNullOrBlank()) activeConversationId = newConvId
+                            messages.add(
+                                ComposeChatMsg(
+                                    id = UUID.randomUUID().toString(),
+                                    role = "assistant",
+                                    text = reply,
+                                    language = LanguageEngine.detect(reply, lang),
+                                    agent = MasterMindAgent.DOCUMENT.title
+                                )
+                            )
+                            if (autoSpeakReplies) speakSafely(reply, lang)
+                        } catch (e: Exception) {
+                            reportErrorWithVoice(e, lang)
+                        } finally {
+                            loading = false
+                        }
+                    }
+                }
+            }
+        }
+
+        val fullCameraPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                launchFullResCamera()
+            } else {
+                reportMessageWithVoice("कैमरा इस्तेमाल करने के लिए कैमरे की अनुमति आवश्यक है।", selectedLanguage)
+            }
+        }
+
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -430,7 +587,16 @@ fun RaniComposeApp() {
                         }
                     },
                     actions = {
-                        IconButton(onClick = { darkMode = !darkMode }) {
+                        IconButton(onClick = { navController.navigate("mobile_connect") { launchSingleTop = true } }) {
+                            Icon(
+                                imageVector = Icons.Default.Smartphone,
+                                contentDescription = "Phone Controls & Server"
+                            )
+                        }
+                        IconButton(onClick = {
+                            darkMode = !darkMode
+                            securityManager.saveDarkMode(darkMode)
+                        }) {
                             Icon(
                                 imageVector = if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
                                 contentDescription = "Toggle Theme"
@@ -438,6 +604,33 @@ fun RaniComposeApp() {
                         }
                     }
                 )
+            },
+            bottomBar = {
+                if (isAuthenticated && currentRoute != "welcome" && currentRoute != "live_voice") {
+                    NavigationBar {
+                        val tabs = listOf(
+                            Triple("home", "Home", Icons.Default.Home),
+                            Triple("chat", "Chat", Icons.Default.ChatBubble),
+                            Triple("live_voice", "Call", Icons.Default.Call),
+                            Triple("master_mind", "Brain", Icons.Default.Psychology),
+                            Triple("settings", "Settings", Icons.Default.Settings)
+                        )
+                        tabs.forEach { (route, label, icon) ->
+                            NavigationBarItem(
+                                selected = currentRoute == route,
+                                onClick = {
+                                    if (currentRoute != route) {
+                                        navController.navigate(route) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
             }
         ) { padding ->
             // Live 6-engine strip + lower active non-core cards (kept above NavHost so it stays visible on chat & live_voice)
@@ -1354,7 +1547,9 @@ fun RaniComposeApp() {
                                                     val resp = withContext(Dispatchers.IO) {
                                                         apiClient.runCollectivePipeline(text, activeConversationId, true)
                                                     }
-                                                    val replyText = resp.optString("reply").ifBlank { resp.optString("message") }
+                                                    val replyText = resp.optString("aiReply")
+                                                        .ifBlank { resp.optString("reply") }
+                                                        .ifBlank { resp.optString("message") }
                                                     messages.add(ComposeChatMsg(UUID.randomUUID().toString(), "user", text, selectedLanguage, "User"))
                                                     if (replyText.isNotBlank()) {
                                                         messages.add(ComposeChatMsg(UUID.randomUUID().toString(), "assistant", replyText, selectedLanguage, "Rani"))
@@ -1604,7 +1799,7 @@ fun RaniComposeApp() {
                             }
                             IconButton(
                                 enabled = !loading,
-                                onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
+                                onClick = { fullCameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
                             ) {
                                 Icon(Icons.Default.CameraAlt, contentDescription = "Camera")
                             }
@@ -1613,6 +1808,12 @@ fun RaniComposeApp() {
                                 onClick = { galleryLauncher.launch("image/*") }
                             ) {
                                 Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery")
+                            }
+                            IconButton(
+                                enabled = !loading,
+                                onClick = { documentLauncher.launch(arrayOf("*/*")) }
+                            ) {
+                                Icon(Icons.Default.AttachFile, contentDescription = "Attach File")
                             }
                             OutlinedTextField(
                                 value = inputText,
@@ -1680,6 +1881,8 @@ fun RaniComposeApp() {
 
                 composable("live_voice") {
                     var liveActive by remember { mutableStateOf(false) }
+                    var liveMicMuted by remember { mutableStateOf(false) }
+                    var liveMicStreaming by remember { mutableStateOf(false) }
                     var liveStatus by remember { mutableStateOf("Tap Start to connect via WebSocket") }
                     var liveSocket by remember { mutableStateOf<WebSocket?>(null) }
                     var userTranscript by remember { mutableStateOf("") }
@@ -1687,7 +1890,31 @@ fun RaniComposeApp() {
                     var liveError by remember { mutableStateOf<String?>(null) }
                     var liveMessageText by remember { mutableStateOf("") }
 
+                    fun startPcmMicIfPermitted(ws: WebSocket?) {
+                        if (ws == null || liveMicMuted) return
+                        if (!PermissionManager.isGranted(context, Manifest.permission.RECORD_AUDIO)) {
+                            liveMicStreaming = false
+                            return
+                        }
+                        liveMicStreamer.start(
+                            onPcmChunkBase64 = { b64 ->
+                                runCatching {
+                                    ws.send(JSONObject().put("audio", b64).toString())
+                                }
+                            },
+                            onError = { msg ->
+                                scope.launch(Dispatchers.Main) {
+                                    liveMicStreaming = false
+                                    liveError = msg
+                                }
+                            }
+                        )
+                        liveMicStreaming = liveMicStreamer.isRunning()
+                    }
+
                     fun stopLiveSession() {
+                        liveMicStreamer.stop()
+                        liveMicStreaming = false
                         runCatching {
                             liveSocket?.send("""{"type":"end"}""")
                             liveSocket?.close(1000, "Ended by user")
@@ -1715,6 +1942,11 @@ fun RaniComposeApp() {
                                         ContextCompat.startForegroundService(context, intent)
                                     }
                                 }
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        apiClient.postCommandCentrePulse("listening", "running", "Live Call started")
+                                    }
+                                }
                                 val listener = object : WebSocketListener() {
                                     override fun onOpen(webSocket: WebSocket, response: Response) {
                                         scope.launch(Dispatchers.Main) {
@@ -1731,6 +1963,7 @@ fun RaniComposeApp() {
                                         when (ev.optString("type")) {
                                             "connected" -> scope.launch(Dispatchers.Main) {
                                                 liveStatus = "Live Voice Call Connected"
+                                                startPcmMicIfPermitted(webSocket)
                                             }
                                             "reconnecting" -> scope.launch(Dispatchers.Main) {
                                                 liveStatus = "Reconnecting live voice..."
@@ -1741,6 +1974,11 @@ fun RaniComposeApp() {
                                                     scope.launch(Dispatchers.Main) {
                                                         userTranscript = "$userTranscript $chunk".trim()
                                                     }
+                                                    scope.launch(Dispatchers.IO) {
+                                                        runCatching {
+                                                            apiClient.postCommandCentrePulse("understanding", "running", chunk.take(40), "listening", "understanding")
+                                                        }
+                                                    }
                                                 }
                                             }
                                             "outputTranscript" -> {
@@ -1749,12 +1987,24 @@ fun RaniComposeApp() {
                                                     scope.launch(Dispatchers.Main) {
                                                         assistantTranscript = "$assistantTranscript $chunk".trim()
                                                     }
+                                                    scope.launch(Dispatchers.IO) {
+                                                        runCatching {
+                                                            apiClient.postCommandCentrePulse("reply", "running", chunk.take(40), "thinking", "reply")
+                                                        }
+                                                    }
                                                 }
                                             }
                                             "audio" -> {
                                                 val b64 = ev.optString("audio")
                                                 if (b64.isNotBlank()) {
                                                     liveAudioPlayer.playPcm24k(b64)
+                                                }
+                                            }
+                                            "turnComplete" -> {
+                                                scope.launch(Dispatchers.IO) {
+                                                    runCatching {
+                                                        apiClient.postCommandCentrePulse("reply", "completed", "Live reply complete")
+                                                    }
                                                 }
                                             }
                                             "error" -> {
@@ -1786,6 +2036,8 @@ fun RaniComposeApp() {
 
                                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                                         scope.launch(Dispatchers.Main) {
+                                            liveMicStreamer.stop()
+                                            liveMicStreaming = false
                                             liveActive = false
                                             liveStatus = "Live Voice Disconnected"
                                         }
@@ -1802,13 +2054,26 @@ fun RaniComposeApp() {
                         }
                     }
 
+                    val liveMicPermLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        if (granted && liveActive) {
+                            startPcmMicIfPermitted(liveSocket)
+                        } else if (!granted) {
+                            liveError = "लाइव कॉल के लिए माइक्रोफ़ोन की अनुमति आवश्यक है।"
+                        }
+                    }
+
                     LaunchedEffect(Unit) {
+                        if (!PermissionManager.isGranted(context, Manifest.permission.RECORD_AUDIO)) {
+                            liveMicPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                         startLiveSession()
                     }
 
                     DisposableEffect(Unit) {
                         onDispose {
-                            if (liveActive) {
+                            if (liveActive || liveMicStreamer.isRunning()) {
                                 stopLiveSession()
                             }
                         }
@@ -1822,7 +2087,10 @@ fun RaniComposeApp() {
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text("RANI Live Voice Call", style = MaterialTheme.typography.headlineSmall)
-                        Text(liveStatus, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "$liveStatus${if (liveActive) (if (liveMicMuted) " · Mic Muted" else if (liveMicStreaming) " · Mic Live (16kHz PCM)" else " · Tap Mic to speak") else ""}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
 
                         liveError?.let {
                             Text(it, color = MaterialTheme.colorScheme.error)
@@ -1847,6 +2115,30 @@ fun RaniComposeApp() {
 
                         if (liveActive) {
                             Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(onClick = {
+                                    liveMicMuted = !liveMicMuted
+                                    if (liveMicMuted) {
+                                        liveMicStreamer.stop()
+                                        liveMicStreaming = false
+                                    } else if (PermissionManager.isGranted(context, Manifest.permission.RECORD_AUDIO)) {
+                                        startPcmMicIfPermitted(liveSocket)
+                                    } else {
+                                        liveMicPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }) {
+                                    Icon(
+                                        if (liveMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                        contentDescription = "Toggle Mic",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (liveMicMuted) "Unmute" else "Mute")
+                                }
+                            }
+                            Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1867,7 +2159,7 @@ fun RaniComposeApp() {
                                             }
                                         )
                                     } else {
-                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        liveMicPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 }) {
                                     Icon(Icons.Default.Mic, contentDescription = "Speak")
@@ -2016,19 +2308,45 @@ fun RaniComposeApp() {
                                             val k = memKey.trim()
                                             val v = memValue.trim()
                                             scope.launch {
-                                                try {
-                                                    apiClient.saveMemory(k, v)
+                                                mmError = null
+                                                val result = apiClient.saveAndVerifyMemory(k, v)
+                                                if (result.ok) {
+                                                    val memId = result.id ?: "mem_${UUID.randomUUID().toString().take(12)}"
+                                                    withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            database.dao().upsertMemory(
+                                                                MemoryEntity(
+                                                                    id = memId,
+                                                                    keyLabel = k,
+                                                                    valueText = v,
+                                                                    category = "preference",
+                                                                    approved = true,
+                                                                    updatedAt = System.currentTimeMillis(),
+                                                                    syncPending = false,
+                                                                    syncedAt = System.currentTimeMillis()
+                                                                )
+                                                            )
+                                                        }
+                                                    }
                                                     memoriesList.add(0, k to v)
                                                     memKey = ""
                                                     memValue = ""
-                                                } catch (e: Exception) {
-                                                    mmError = ErrorRecoveryEngine.humanMessage(e, selectedLanguage)
+                                                    gmailStatus = "Memory verified & saved (read-back OK)."
+                                                } else {
+                                                    val code = result.errorCode ?: "SAVE_FAILED"
+                                                    val reason = result.errorReason ?: "Server read-back verification failed."
+                                                    mmError = "[$code] $reason"
                                                 }
                                             }
                                         }
-                                    ) { Text("Save Memory") }
+                                    ) { Text("Save & Verify Memory") }
                                     memoriesList.take(8).forEach { (k, v) ->
                                         Text("• $k: $v", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    OutlinedButton(onClick = { navController.navigate("reminders") }) {
+                                        Icon(Icons.Default.Notifications, contentDescription = "Reminders", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open Reminders")
                                     }
                                 }
                             }
@@ -2108,19 +2426,139 @@ fun RaniComposeApp() {
                 composable("mobile_connect") {
                     var healthResult by remember { mutableStateOf<String?>(null) }
                     var checking by remember { mutableStateOf(false) }
+                    var backendInput by remember { mutableStateOf(apiClient.getBackendBaseUrl()) }
+                    var screenReadPreview by remember { mutableStateOf<String?>(null) }
+                    val wakePrefs = remember { context.getSharedPreferences("rani_prefs", Context.MODE_PRIVATE) }
+                    var wakeWordEnabled by remember { mutableStateOf(wakePrefs.getBoolean("wake_word_enabled", false)) }
+
+                    val extraPermLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestMultiplePermissions()
+                    ) { }
 
                     Column(
                         Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Mobile Connection & Diagnostics", style = MaterialTheme.typography.titleLarge)
-                        Text("Backend URL: ${BuildConfig.BACKEND_BASE_URL}")
-                        Text("Microphone: ${PermissionManager.isGranted(context, Manifest.permission.RECORD_AUDIO)}")
-                        Text("Camera: ${PermissionManager.isGranted(context, Manifest.permission.CAMERA)}")
-                        Text("Location: ${PermissionManager.isGranted(context, Manifest.permission.ACCESS_FINE_LOCATION)}")
-                        Spacer(Modifier.height(8.dp))
+                        Text("Native Phone Controls & Server", style = MaterialTheme.typography.titleLarge)
+
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Live Backend (Railway / Cloud HTTPS)", style = MaterialTheme.typography.titleMedium)
+                                Text("Active URL: ${apiClient.getBackendBaseUrl()}", style = MaterialTheme.typography.bodySmall)
+                                OutlinedTextField(
+                                    value = backendInput,
+                                    onValueChange = { backendInput = it },
+                                    label = { Text("HTTPS Backend URL (e.g. https://your-app.up.railway.app)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        val cleaned = backendInput.trim().trimEnd('/')
+                                        if (!cleaned.startsWith("https://")) {
+                                            healthResult = "Only secure https:// URLs are allowed."
+                                            return@Button
+                                        }
+                                        securityManager.saveBackendBaseUrl(cleaned)
+                                        apiClient.resetSession()
+                                        healthResult = "Saved backend URL. Testing connection..."
+                                        scope.launch {
+                                            checking = true
+                                            try {
+                                                val res = apiClient.checkBackendHealth()
+                                                healthResult = "Connected: status=${res.optString("status")}, masterMind=${res.optString("masterMind")}, gemini=${res.optBoolean("geminiConfigured")}"
+                                            } catch (e: Exception) {
+                                                healthResult = ErrorRecoveryEngine.humanMessage(e, selectedLanguage)
+                                            } finally {
+                                                checking = false
+                                            }
+                                        }
+                                    }) { Text("Save & Test") }
+                                    OutlinedButton(onClick = {
+                                        securityManager.saveBackendBaseUrl(null)
+                                        apiClient.resetSession()
+                                        backendInput = BuildConfig.BACKEND_BASE_URL
+                                        healthResult = "Reset to build default URL."
+                                    }) { Text("Reset") }
+                                }
+                                healthResult?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Native Permissions", style = MaterialTheme.typography.titleMedium)
+                                Text("Microphone: ${if (PermissionManager.isGranted(context, Manifest.permission.RECORD_AUDIO)) "Granted" else "Needed"}")
+                                Text("Camera: ${if (PermissionManager.isGranted(context, Manifest.permission.CAMERA)) "Granted" else "Needed"}")
+                                Text("Location: ${if (PermissionManager.isGranted(context, Manifest.permission.ACCESS_FINE_LOCATION)) "Granted" else "Needed"}")
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    Text("Notifications: ${if (PermissionManager.isGranted(context, Manifest.permission.POST_NOTIFICATIONS)) "Granted" else "Needed"}")
+                                }
+                                Text("Contacts: ${if (PermissionManager.isGranted(context, Manifest.permission.READ_CONTACTS)) "Granted" else "Optional"}")
+                                Button(onClick = {
+                                    val perms = mutableListOf(
+                                        Manifest.permission.RECORD_AUDIO,
+                                        Manifest.permission.CAMERA,
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.READ_CONTACTS
+                                    )
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    extraPermLauncher.launch(perms.toTypedArray())
+                                }) { Text("Request Permissions") }
+                            }
+                        }
+
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Phone Automation Services", style = MaterialTheme.typography.titleMedium)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Hey Rani Wake Word Service")
+                                    Switch(
+                                        checked = wakeWordEnabled,
+                                        onCheckedChange = { enabled ->
+                                            wakeWordEnabled = enabled
+                                            wakePrefs.edit().putBoolean("wake_word_enabled", enabled).apply()
+                                            runCatching {
+                                                val svc = Intent(context, RaniWakeWordService::class.java)
+                                                if (enabled) {
+                                                    ContextCompat.startForegroundService(context, svc)
+                                                } else {
+                                                    svc.action = RaniWakeWordService.ACTION_STOP
+                                                    context.startService(svc)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                    }) { Text("Accessibility") }
+                                    OutlinedButton(onClick = {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                                    }) { Text("Notifications") }
+                                }
+                                Button(onClick = {
+                                    val svc = RaniAccessibilityService.instance
+                                    screenReadPreview = if (svc == null) {
+                                        "Accessibility service is not enabled yet."
+                                    } else {
+                                        svc.readScreenText().take(300).ifBlank { "No readable text on screen." }
+                                    }
+                                }) { Text("Test Read Screen") }
+                                screenReadPreview?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+
                         Button(
                             enabled = !checking,
                             onClick = {
@@ -2142,7 +2580,7 @@ fun RaniComposeApp() {
                         ) {
                             Text(if (checking) "Testing..." else "Test Backend Connection")
                         }
-                        healthResult?.let { Text(it) }
+                        Text("Package: ${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
@@ -2164,7 +2602,10 @@ fun RaniComposeApp() {
                         Text("Language & Personality Settings", style = MaterialTheme.typography.titleLarge)
                         RaniLanguage.entries.forEach { lang ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(selected = selectedLanguage == lang, onClick = { selectedLanguage = lang })
+                                RadioButton(selected = selectedLanguage == lang, onClick = {
+                                    selectedLanguage = lang
+                                    securityManager.saveLanguageCode(lang.code)
+                                })
                                 Text(lang.displayLabel)
                             }
                         }
@@ -2174,7 +2615,18 @@ fun RaniComposeApp() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("बोलकर जवाब सुनाएं (Auto-Speak Replies)")
-                            Switch(checked = autoSpeakReplies, onCheckedChange = { autoSpeakReplies = it })
+                            Switch(checked = autoSpeakReplies, onCheckedChange = {
+                                autoSpeakReplies = it
+                                securityManager.saveAutoSpeak(it)
+                            })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { navController.navigate("reminders") }) {
+                                Text("Reminders")
+                            }
+                            OutlinedButton(onClick = { navController.navigate("mobile_connect") }) {
+                                Text("Server & Phone Controls")
+                            }
                         }
 
                         Card(modifier = Modifier.fillMaxWidth()) {
