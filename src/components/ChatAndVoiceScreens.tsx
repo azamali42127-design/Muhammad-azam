@@ -43,7 +43,7 @@ import {
 } from '../api';
 import { BrowserAgentsPanel } from './BrowserAgentsPanel';
 import { auth } from '../firebase';
-import { saveFirestoreMemory } from '../firestoreMemory';
+import { saveAndVerifyFirestoreMemory, signInFirebaseForMemory } from '../firestoreMemory';
 import {
   addLocalMemory,
   extractMemoryFactFromMessage,
@@ -213,6 +213,7 @@ export function ChatScreen({
   const [activeAgent, setActiveAgent] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
+  const [memorySaveError, setMemorySaveError] = useState<{ code: string; reason: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -441,6 +442,7 @@ export function ChatScreen({
     setError(null);
     setHasRetryableAudio(false);
     setMemoryNotice(null);
+    setMemorySaveError(null);
     setIsSendingImage(hasImageAttachment);
     setIsGenerating(true);
     setStreamingText('');
@@ -453,16 +455,57 @@ export function ChatScreen({
 
     let pendingLocalDetectedFact: { fact: string; key: string; value: string } | null = null;
     let serverSavedMemory = false;
+    let firestoreMemoryStatus:
+      | {
+          status: 'confirmed' | 'failed';
+          fact: string;
+          docId?: string;
+          path?: string;
+          errorCode?: string;
+          errorReason?: string;
+        }
+      | undefined;
+
     if (!opts?.regenerateFromMessageId && textToSend && user.preferences.memoryEnabled) {
       const detectedFact = extractMemoryFactFromMessage(textToSend, conversation?.messages);
       if (detectedFact) {
         pendingLocalDetectedFact = detectedFact;
-        addLocalMemory(detectedFact.fact, {
+        const verified = await saveAndVerifyFirestoreMemory({
           key: detectedFact.key,
           value: detectedFact.value,
           category: 'instruction',
+          approved: true,
         });
-        setMemoryNotice(`Saved to memories: "${detectedFact.fact}"`);
+        serverSavedMemory = true;
+        if (verified.ok) {
+          addLocalMemory(verified.savedValue, {
+            key: detectedFact.key,
+            value: verified.savedValue,
+            category: 'instruction',
+            serverId: verified.id,
+            createdAt: new Date().toISOString(),
+          });
+          setMemoryNotice(
+            `Ho gaya, yaad rakh liya · Verified in Firestore (${verified.path}, ${verified.count ?? 0} total).`,
+          );
+          firestoreMemoryStatus = {
+            status: 'confirmed',
+            fact: verified.savedValue,
+            docId: verified.id,
+            path: verified.path,
+          };
+        } else {
+          setMemorySaveError({
+            code: verified.errorCode || 'firestore/write-failed',
+            reason: verified.errorReason || 'Could not write/verify memory in Firestore.',
+          });
+          firestoreMemoryStatus = {
+            status: 'failed',
+            fact: verified.savedValue,
+            errorCode: verified.errorCode,
+            errorReason: verified.errorReason,
+          };
+        }
       }
     }
 
@@ -521,6 +564,7 @@ export function ChatScreen({
           regenerateFromMessageId: opts?.regenerateFromMessageId,
           clientDateTime: new Date().toLocaleString(),
           clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          ...(firestoreMemoryStatus ? { firestoreMemoryStatus } : {}),
         }),
         signal: controller.signal,
       });
@@ -563,43 +607,60 @@ export function ChatScreen({
 
           if (json.type === 'meta' && json.agent) {
             setActiveAgent(json.agent);
-          } else if (json.type === 'memorySaved' && json.memory) {
+          } else if (json.type === 'memorySaved' && json.memory && !serverSavedMemory) {
             serverSavedMemory = true;
-            addLocalMemory(json.memory.value, {
-              key: json.memory.key,
-              value: json.memory.value,
-              category: json.memory.category,
-              serverId: json.memory.id,
-              createdAt: json.memory.createdAt,
+            const srvMem = json.memory;
+            void saveAndVerifyFirestoreMemory({
+              id: srvMem.id,
+              key: srvMem.key,
+              value: srvMem.value,
+              date: (srvMem.createdAt || new Date().toISOString()).slice(0, 10),
+              category: srvMem.category,
+              approved: srvMem.approved ?? true,
+              legacyUserId: srvMem.userId,
+            }).then((verified) => {
+              if (verified.ok) {
+                addLocalMemory(verified.savedValue, {
+                  key: srvMem.key,
+                  value: verified.savedValue,
+                  category: srvMem.category,
+                  serverId: verified.id,
+                  createdAt: srvMem.createdAt,
+                });
+                setMemoryNotice(
+                  `Ho gaya, yaad rakh liya · Verified in Firestore (${verified.path}, ${verified.count ?? 0} total).`,
+                );
+              } else {
+                setMemorySaveError({
+                  code: verified.errorCode || 'firestore/write-failed',
+                  reason: verified.errorReason || 'Could not write/verify memory in Firestore.',
+                });
+              }
             });
-            if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-              void saveFirestoreMemory(auth.currentUser.uid, {
-                id: json.memory.id,
-                key: json.memory.key,
-                value: json.memory.value,
-                date: (json.memory.createdAt || new Date().toISOString()).slice(0, 10),
-                category: json.memory.category,
-                approved: json.memory.approved ?? true,
-                legacyUserId: json.memory.userId,
-              }).catch(() => {});
-            }
-            setMemoryNotice(`Saved to memories: "${json.memory.value}"`);
           } else if (json.type === 'navigation' && json.navigation) {
             triggerMapsNavigation(json.navigation.mapsUrl);
           } else if (json.type === 'delta' && json.text) {
             receivedStreamText += json.text;
             setStreamingText((prev) => prev + json.text);
           } else if (json.type === 'done' && json.conversation) {
-            if (!serverSavedMemory && pendingLocalDetectedFact && auth.currentUser?.uid && auth.currentUser.emailVerified) {
+            if (!serverSavedMemory && pendingLocalDetectedFact) {
               serverSavedMemory = true;
-              void saveFirestoreMemory(auth.currentUser.uid, {
+              const fact = pendingLocalDetectedFact;
+              void saveAndVerifyFirestoreMemory({
                 id: `mem_local_${Date.now()}`,
-                key: pendingLocalDetectedFact.key,
-                value: pendingLocalDetectedFact.value,
+                key: fact.key,
+                value: fact.value,
                 date: new Date().toISOString().slice(0, 10),
                 category: 'instruction',
                 approved: true,
-              }).catch(() => {});
+              }).then((verified) => {
+                if (!verified.ok) {
+                  setMemorySaveError({
+                    code: verified.errorCode || 'firestore/write-failed',
+                    reason: verified.errorReason || 'Could not write/verify memory in Firestore.',
+                  });
+                }
+              });
             }
             finalConv = json.conversation;
             finalMessage = json.message ?? null;
@@ -752,44 +813,60 @@ export function ChatScreen({
       if (transcribeCancelledRef.current) return;
 
       if (res.memorySaved) {
-        addLocalMemory(res.memorySaved.value, {
-          key: res.memorySaved.key,
-          value: res.memorySaved.value,
-          category: res.memorySaved.category,
-          serverId: res.memorySaved.id,
-          createdAt: res.memorySaved.createdAt,
+        const srvMem = res.memorySaved;
+        const verified = await saveAndVerifyFirestoreMemory({
+          id: srvMem.id,
+          key: srvMem.key,
+          value: srvMem.value,
+          date: (srvMem.createdAt || new Date().toISOString()).slice(0, 10),
+          category: srvMem.category,
+          approved: srvMem.approved ?? true,
+          legacyUserId: srvMem.userId,
         });
-        if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-          void saveFirestoreMemory(auth.currentUser.uid, {
-            id: res.memorySaved.id,
-            key: res.memorySaved.key,
-            value: res.memorySaved.value,
-            date: (res.memorySaved.createdAt || new Date().toISOString()).slice(0, 10),
-            category: res.memorySaved.category,
-            approved: res.memorySaved.approved ?? true,
-            legacyUserId: res.memorySaved.userId,
-          }).catch(() => {});
+        if (verified.ok) {
+          addLocalMemory(verified.savedValue, {
+            key: srvMem.key,
+            value: verified.savedValue,
+            category: srvMem.category,
+            serverId: verified.id,
+            createdAt: srvMem.createdAt,
+          });
+          setMemoryNotice(
+            `Ho gaya, yaad rakh liya · Verified in Firestore (${verified.path}, ${verified.count ?? 0} total).`,
+          );
+        } else {
+          setMemorySaveError({
+            code: verified.errorCode || 'firestore/write-failed',
+            reason: verified.errorReason || 'Could not write/verify memory in Firestore.',
+          });
         }
-        setMemoryNotice(`Saved to memories: "${res.memorySaved.value}"`);
       } else if (res.transcript && user.preferences.memoryEnabled) {
         const detectedFact = extractMemoryFactFromMessage(res.transcript, conversation?.messages);
         if (detectedFact) {
-          addLocalMemory(detectedFact.fact, {
+          const verified = await saveAndVerifyFirestoreMemory({
+            id: `mem_voice_${Date.now()}`,
             key: detectedFact.key,
             value: detectedFact.value,
+            date: new Date().toISOString().slice(0, 10),
             category: 'instruction',
+            approved: true,
           });
-          if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-            void saveFirestoreMemory(auth.currentUser.uid, {
-              id: `mem_voice_${Date.now()}`,
+          if (verified.ok) {
+            addLocalMemory(verified.savedValue, {
               key: detectedFact.key,
-              value: detectedFact.value,
-              date: new Date().toISOString().slice(0, 10),
+              value: verified.savedValue,
               category: 'instruction',
-              approved: true,
-            }).catch(() => {});
+              serverId: verified.id,
+            });
+            setMemoryNotice(
+              `Ho gaya, yaad rakh liya · Verified in Firestore (${verified.path}, ${verified.count ?? 0} total).`,
+            );
+          } else {
+            setMemorySaveError({
+              code: verified.errorCode || 'firestore/write-failed',
+              reason: verified.errorReason || 'Could not write/verify memory in Firestore.',
+            });
           }
-          setMemoryNotice(`Saved to memories: "${detectedFact.fact}"`);
         }
       }
 
@@ -1509,11 +1586,43 @@ export function ChatScreen({
             <span>{memoryNotice}</span>
             <button
               type="button"
-              onClick={() => onNavigate('settings')}
+              onClick={() => onNavigate('memory')}
               className="underline font-medium shrink-0"
             >
-              Manage in Settings
+              View Memories
             </button>
+          </div>
+        )}
+
+        {memorySaveError && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200"
+          >
+            <div className="min-w-0">
+              <div className="font-semibold">Memory save FAILED — Firestore mein save nahi hua.</div>
+              <div className="mt-0.5 break-words">
+                Code: <span className="font-mono font-semibold">{memorySaveError.code}</span> · Reason: {memorySaveError.reason}
+              </div>
+            </div>
+            {memorySaveError.code === 'auth/not-signed-in' && (
+              <button
+                type="button"
+                onClick={() =>
+                  void signInFirebaseForMemory()
+                    .then(() => setMemorySaveError(null))
+                    .catch((e) =>
+                      setMemorySaveError({
+                        code: 'auth/popup-failed',
+                        reason: e instanceof Error ? e.message : 'Google sign-in failed.',
+                      }),
+                    )
+                }
+                className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-500 shrink-0"
+              >
+                Sign in with Google
+              </button>
+            )}
           </div>
         )}
 
@@ -2567,24 +2676,28 @@ export function LiveVoiceScreen({
           onBriefingSent?.();
         }
       } else if (msg.type === 'memorySaved' && msg.memory) {
-        addLocalMemory(msg.memory.value, {
-          key: msg.memory.key,
-          value: msg.memory.value,
-          category: msg.memory.category,
-          serverId: msg.memory.id,
-          createdAt: msg.memory.createdAt,
+        const liveMem = msg.memory;
+        void saveAndVerifyFirestoreMemory({
+          id: liveMem.id,
+          key: liveMem.key,
+          value: liveMem.value,
+          date: (liveMem.createdAt || new Date().toISOString()).slice(0, 10),
+          category: liveMem.category,
+          approved: liveMem.approved ?? true,
+          legacyUserId: liveMem.userId,
+        }).then((verified) => {
+          if (verified.ok) {
+            addLocalMemory(verified.savedValue, {
+              key: liveMem.key,
+              value: verified.savedValue,
+              category: liveMem.category,
+              serverId: verified.id,
+              createdAt: liveMem.createdAt,
+            });
+          } else {
+            console.error('[Live Voice Firestore memory save failed]', verified.errorCode, verified.errorReason);
+          }
         });
-        if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-          void saveFirestoreMemory(auth.currentUser.uid, {
-            id: msg.memory.id,
-            key: msg.memory.key,
-            value: msg.memory.value,
-            date: (msg.memory.createdAt || new Date().toISOString()).slice(0, 10),
-            category: msg.memory.category,
-            approved: msg.memory.approved ?? true,
-            legacyUserId: msg.memory.userId,
-          }).catch(() => {});
-        }
       } else if (msg.type === 'reconnecting') {
         if (!userEndedRef.current) {
           setStatus('reconnecting');

@@ -31,6 +31,8 @@ export function FirestoreMemoryCard({
     savedValue: string;
     readBackValue: string | null;
     path: string;
+    errorCode?: string;
+    errorReason?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -111,8 +113,11 @@ export function FirestoreMemoryCard({
     try {
       const res = await runFirestoreSaveAndReadTest(fbUser.uid);
       setTestResult(res);
-      const rows = await listFirestoreMemories(fbUser.uid);
-      setCloudCount(rows.length);
+      if (res.ok) {
+        setCloudCount(res.count);
+      } else {
+        setError(`[${res.errorCode || 'firestore/error'}] ${res.errorReason || 'Save & read-back verification failed.'}`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Firestore save/read test failed.');
     } finally {
@@ -195,10 +200,11 @@ export function FirestoreMemoryCard({
           }`}
         >
           <div className="font-semibold">
-            {testResult.ok ? 'PASS' : 'FAIL'} · {testResult.path}
+            {testResult.ok ? 'PASS · ho gaya, yaad rakh liya' : `FAIL · [${testResult.errorCode || 'error'}]`} · {testResult.path}
           </div>
           <div>Saved: {testResult.savedValue}</div>
           <div>Read back: {testResult.readBackValue ?? 'null'}</div>
+          {testResult.errorReason && <div>Reason: {testResult.errorReason}</div>}
         </div>
       )}
     </div>

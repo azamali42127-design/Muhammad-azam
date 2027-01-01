@@ -317,7 +317,7 @@ export function SettingsAndSystemScreens({
       { id: 'memory', title: 'Memory & Personalization', sub: user.preferences.memoryEnabled ? 'Enabled' : 'Disabled' },
       { id: 'security_privacy', title: 'Security & Privacy', sub: 'Sessions, data deletion, encryption' },
       { id: 'account', title: 'Account Profile', sub: user.isGuest ? 'Guest Session' : user.email },
-      { id: 'app_updates', title: 'App Updates & Android APK Build', sub: 'v2.0.8 · Android APK & Source Export' },
+      { id: 'app_updates', title: 'App Updates & Android APK Build', sub: 'v2.0.9 · Android APK & Source Export' },
       { id: 'about', title: 'About RANI AI', sub: 'MASTER MIND Architecture & Commitments' },
     ];
 
@@ -923,7 +923,7 @@ export function SettingsAndSystemScreens({
         <div>
           <h1 className="text-2xl font-bold tracking-tight">About RANI AI</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            MASTER MIND Personal Assistant System · Version 2.0.8
+            MASTER MIND Personal Assistant System · Version 2.0.9
           </p>
         </div>
 
@@ -995,7 +995,7 @@ export function SettingsAndSystemScreens({
               <PWAInstallButton />
               {updateInfo.apkAvailable && updateInfo.apkFileName && (
                 <a
-                  href="/api/android/download-apk?v=2.0.8"
+                  href="/api/android/download-apk?v=2.0.9"
                   download={updateInfo.apkFileName}
                   className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium inline-flex items-center gap-2"
                 >

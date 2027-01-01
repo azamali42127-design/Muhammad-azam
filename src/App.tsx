@@ -22,7 +22,12 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { apiFetch, getStoredToken, setStoredToken } from './api';
 import { auth } from './firebase';
-import { listFirestoreMemories } from './firestoreMemory';
+import {
+  FIRESTORE_MEMORY_UPDATED_EVENT,
+  listFirestoreMemories,
+  parseFirestoreFailure,
+  signInFirebaseForMemory,
+} from './firestoreMemory';
 import { AuthScreens } from './components/AuthScreens';
 import { AvatarScreen, ChatScreen, LiveVoiceScreen } from './components/ChatAndVoiceScreens';
 import { HomeDashboard } from './components/HomeDashboard';
@@ -164,6 +169,9 @@ export default function App() {
   const [endCallSignal, setEndCallSignal] = useState(0);
   const [pendingIncidentBriefing, setPendingIncidentBriefing] = useState<string | null>(null);
   const [monitorAlerts, setMonitorAlerts] = useState<WebsiteMonitorItem[]>([]);
+  const [firestoreMemoryCount, setFirestoreMemoryCount] = useState<number | null>(null);
+  const [firestoreConnected, setFirestoreConnected] = useState(false);
+  const [firestoreError, setFirestoreError] = useState<{ code: string; reason: string } | null>(null);
   const [queuedQuickPrompt, setQueuedQuickPrompt] = useState<{
     id: string;
     text: string;
@@ -243,37 +251,98 @@ export default function App() {
       });
   }, [loadWorkspaceData]);
 
-  // Automatically read Rani's memories from Firestore "memories" collection as soon as the app opens (verified owner only)
+  // Automatically read ALL saved memories from Firestore "memories" collection on app start (owner-only)
   const lastLoadedFirestoreUidRef = useRef<string | null>(null);
   useEffect(() => {
+    const onMemUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ count?: number; memories?: MemoryItem[] }>).detail;
+      if (typeof detail?.count === 'number') {
+        setFirestoreMemoryCount(detail.count);
+        setFirestoreConnected(true);
+        setFirestoreError(null);
+      }
+      if (Array.isArray(detail?.memories)) {
+        syncServerMemoriesToLocal(detail.memories);
+      }
+    };
+    window.addEventListener(FIRESTORE_MEMORY_UPDATED_EVENT, onMemUpdated);
+
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      if (!fbUser?.uid || !fbUser.emailVerified) {
+      if (!fbUser?.uid) {
         lastLoadedFirestoreUidRef.current = null;
+        setFirestoreConnected(false);
+        setFirestoreMemoryCount(null);
         return;
       }
+      if (!fbUser.emailVerified) {
+        lastLoadedFirestoreUidRef.current = null;
+        setFirestoreConnected(false);
+        setFirestoreMemoryCount(null);
+        setFirestoreError({
+          code: 'auth/email-not-verified',
+          reason: 'Google account email is not verified. Firestore owner-only rules require a verified email.',
+        });
+        return;
+      }
+      setFirestoreConnected(true);
+      setFirestoreError(null);
       const syncKey = `${fbUser.uid}:${user?.id ?? 'anon'}`;
       if (lastLoadedFirestoreUidRef.current === syncKey) return;
       lastLoadedFirestoreUidRef.current = syncKey;
       void listFirestoreMemories(fbUser.uid)
         .then(async (cloudRows) => {
-          if (cloudRows.length === 0) return;
-          syncServerMemoriesToLocal(cloudRows);
-          if (getStoredToken()) {
-            const res = await apiFetch<{ memories: MemoryItem[] }>('/api/memory/sync', {
-              method: 'POST',
-              body: JSON.stringify({ memories: cloudRows }),
-            }).catch(() => null);
-            if (res?.memories) {
-              syncServerMemoriesToLocal(res.memories);
+          setFirestoreMemoryCount(cloudRows.length);
+          setFirestoreError(null);
+          if (cloudRows.length > 0) {
+            syncServerMemoriesToLocal(cloudRows);
+            if (getStoredToken()) {
+              const res = await apiFetch<{ memories: MemoryItem[] }>('/api/memory/sync', {
+                method: 'POST',
+                body: JSON.stringify({ memories: cloudRows }),
+              }).catch(() => null);
+              if (res?.memories) {
+                syncServerMemoriesToLocal(res.memories);
+              }
             }
           }
         })
-        .catch(() => {
-          // Non-blocking on startup (e.g. offline or sign-in not yet verified)
+        .catch((err) => {
+          setFirestoreError(parseFirestoreFailure(err));
         });
     });
-    return () => unsubscribe();
+    return () => {
+      window.removeEventListener(FIRESTORE_MEMORY_UPDATED_EVENT, onMemUpdated);
+      unsubscribe();
+    };
   }, [user?.id]);
+
+  const handleConnectFirestoreGoogle = useCallback(async () => {
+    try {
+      const fbUser = await signInFirebaseForMemory();
+      if (!fbUser.emailVerified) {
+        setFirestoreError({
+          code: 'auth/email-not-verified',
+          reason: 'Google email is not verified. Please use a verified Google account.',
+        });
+        return;
+      }
+      setFirestoreConnected(true);
+      setFirestoreError(null);
+      const rows = await listFirestoreMemories(fbUser.uid);
+      setFirestoreMemoryCount(rows.length);
+      if (rows.length > 0) {
+        syncServerMemoriesToLocal(rows);
+        if (getStoredToken()) {
+          await apiFetch<{ memories: MemoryItem[] }>('/api/memory/sync', {
+            method: 'POST',
+            body: JSON.stringify({ memories: rows }),
+          }).catch(() => {});
+        }
+      }
+    } catch (err) {
+      setFirestoreError(parseFirestoreFailure(err));
+    }
+  }, []);
 
   const resolveAndSetLocation = useCallback(async (lat: number, lon: number): Promise<UserLocationContext> => {
     const prev = lastGeocodedCoordsRef.current;
@@ -904,6 +973,10 @@ export default function App() {
                 onSpeakText={(text) => void speakAlertText(text)}
                 liveCallActive={liveCallActive}
                 onMicStateChange={setHomeMicActive}
+                firestoreMemoryCount={firestoreMemoryCount}
+                firestoreConnected={firestoreConnected}
+                firestoreError={firestoreError}
+                onConnectFirestoreGoogle={() => void handleConnectFirestoreGoogle()}
               />
             </div>
           )}

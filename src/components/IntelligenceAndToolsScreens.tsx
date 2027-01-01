@@ -1093,12 +1093,12 @@ export function IntelligenceAndToolsScreens({
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               <a
-                href="/api/android/download-apk?v=2.0.8"
-                download="RANI-AI-v2.0.8.apk"
+                href="/api/android/download-apk?v=2.0.9"
+                download="RANI-AI-v2.0.9.apk"
                 className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-2 shadow-sm"
               >
                 <Download className="w-4 h-4" />
-                <span>Download RANI-AI-v2.0.8.apk</span>
+                <span>Download RANI-AI-v2.0.9.apk</span>
               </a>
               <PWAInstallButton />
               <a

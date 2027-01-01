@@ -188,17 +188,21 @@ export function extractMemoryFactFromMessage(
 
   const patterns: RegExp[] = [
     /^(?:please\s+)?(?:remember\s+(?:this|that)|save\s+(?:this|that)|save\s+(?:a\s+)?memory|remember\s+my\s+fact)\s*(?:that|:|-|,)?\s*(.*)$/i,
-    /(?:please\s+)?(?:remember\s+this|save\s+this)\s*(?::|-|,)?\s*(.+)$/i,
-    /^(?:ise\s+)?(?:yaad\s+rakh(?:na|o|iye|lein)|save\s+kar(?:o|ein|na)|hamesha\s+yaad\s+rakh(?:na|o))\s*(?::|-|,|ke|ki)?\s*(.*)$/i,
-    /^(?:इसे\s+|यह\s+)?(?:याद\s+रख(?:ना|ो|िए)|सेव\s+कर(?:ो|ें|ना))\s*(?::|-|,|कि)?\s*(.*)$/,
-    /^(?:اسے\s+|یہ\s+)?(?:یاد\s+رکھ(?:نا|و|یں)|محفوظ\s+کر(?:و|یں))\s*(?::|-|,|کہ)?\s*(.*)$/,
+    /^(.+?)[,\s]+(?:please\s+)?(?:remember\s+this|save\s+this)[.!।۔]*$/i,
+    /(?:please\s+)?(?:remember\s+this|save\s+this)\s*(?::|-|,)\s*(.+)$/i,
+    /^(?:rani[\s,]+)?(?:(?:ise|yeh|ye|is)\s+(?:baat\s+(?:ko\s+)?)?)?(?:hamesha\s+)?(?:yaad\s+rakh(?:na|o|iye|lein|lo)|save\s+kar(?:o|ein|na|lo))\s*(?::|-|,|ke|ki|k)?\s*(.*)$/i,
+    /^(.+?)[,\s]+(?:(?:ise|yeh|ye|is)\s+(?:baat\s+(?:ko\s+)?)?)?(?:hamesha\s+)?yaad\s+rakh(?:na|o|iye|lein|lo)[.!।۔]*$/i,
+    /^(?:रानी[\s,]+)?(?:इसे\s+|यह\s+(?:बात\s+)?)?(?:हमेशा\s+)?(?:याद\s+रख(?:ना|ो|िए|लो)|सेव\s+कर(?:ो|ें|ना|लो))\s*(?::|-|,|कि)?\s*(.*)$/,
+    /^(.+?)[,\s]+(?:इसे\s+|यह\s+(?:बात\s+)?)?(?:हमेशा\s+)?याद\s+रख(?:ना|ो|िए|लो)[.!।۔]*$/,
+    /^(?:رانی[\s,]+)?(?:اسے\s+|یہ\s+(?:بات\s+)?)?(?:ہمیشہ\s+)?(?:یاد\s+رکھ(?:نا|و|یں|لو)|محفوظ\s+کر(?:و|یں|لو))\s*(?::|-|,|کہ)?\s*(.*)$/,
+    /^(.+?)[,\s]+(?:اسے\s+|یہ\s+(?:بات\s+)?)?(?:ہمیشہ\s+)?یاد\s+رکھ(?:نا|و|یں|لو)[.!।۔]*$/,
   ];
 
   for (const re of patterns) {
     const match = trimmed.match(re);
     if (!match) continue;
     let extracted = (match[1] ?? '').trim();
-    extracted = extracted.replace(/^(that|ki|ke|कि|کہ)\s+/i, '').trim();
+    extracted = extracted.replace(/^(that|ki|ke|k|कि|کہ)\s+/i, '').replace(/[.!।۔]+$/, '').trim();
 
     if (!extracted && previousMessages && previousMessages.length > 0) {
       const prevMsg = [...previousMessages]

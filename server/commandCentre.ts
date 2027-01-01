@@ -31,8 +31,8 @@ import { generateContentWithFallback, hasGeminiKey } from './masterMind.ts';
 import { getOnlineClients, getVoiceRemoteState, recordClientHeartbeat } from './voiceRemoteControl.ts';
 
 export const API_SCHEMA_VERSION = '2.1.0';
-export const APP_VERSION_NAME = '2.0.8';
-export const APP_VERSION_CODE = 208;
+export const APP_VERSION_NAME = '2.0.9';
+export const APP_VERSION_CODE = 209;
 
 export type LiveEngineVisualState = 'sleeping' | 'idle' | 'running' | 'completed' | 'error';
 export type CoreTeamEngineId =

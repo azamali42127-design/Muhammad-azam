@@ -39,8 +39,14 @@ import {
 } from '../types';
 import { apiFetch, getStoredToken } from '../api';
 import { auth } from '../firebase';
-import { saveFirestoreMemory } from '../firestoreMemory';
-import { addLocalMemory } from '../memoryStorage';
+import {
+  saveAndVerifyFirestoreMemory,
+} from '../firestoreMemory';
+import {
+  addLocalMemory,
+  extractMemoryFactFromMessage,
+  loadLocalMemories,
+} from '../memoryStorage';
 import { RaniAvatar } from './RaniAvatar';
 import {
   CommandCentrePanel,
@@ -92,6 +98,14 @@ interface CommandCentreStatusPayload {
   version: string;
   versionCode: number;
   memoryStatusLine: string;
+  memorySubsystem?: {
+    ready: boolean;
+    totalMemories: number;
+    totalConversations: number;
+    unresolvedConflicts: number;
+    collectiveRunsCount: number;
+    error: string | null;
+  };
   liveStats: {
     longTermMemory: number;
     turns: number;
@@ -144,6 +158,10 @@ interface HomeDashboardProps {
   onMicStateChange?: (active: boolean) => void;
   speakerOn?: boolean;
   onToggleSpeaker?: () => void;
+  firestoreMemoryCount?: number | null;
+  firestoreConnected?: boolean;
+  firestoreError?: { code: string; reason: string } | null;
+  onConnectFirestoreGoogle?: () => void;
 }
 
 const STATE_STYLES: Record<
@@ -368,6 +386,10 @@ export function HomeDashboard({
   onMicStateChange,
   speakerOn: extSpeakerOn,
   onToggleSpeaker: extOnToggleSpeaker,
+  firestoreMemoryCount = null,
+  firestoreConnected = false,
+  firestoreError = null,
+  onConnectFirestoreGoogle,
 }: HomeDashboardProps) {
   const [status, setStatus] = useState<CommandCentreStatusPayload | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -378,6 +400,12 @@ export function HomeDashboard({
   const [sending, setSending] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [memorySaveBanner, setMemorySaveBanner] = useState<{
+    ok: boolean;
+    message: string;
+    errorCode?: string;
+    errorReason?: string;
+  } | null>(null);
   const [localSpeakerOn, setLocalSpeakerOn] = useState(Boolean(user.preferences.autoSpeakResponses));
   const [localMicActive, setLocalMicActive] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -674,7 +702,67 @@ export function HomeDashboard({
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       try {
+        setMemorySaveBanner(null);
+        // If user said "yaad rakho" / "remember this", write to Firestore AND verify read-back BEFORE asking Rani to confirm!
+        let firestoreMemoryStatus:
+          | {
+              status: 'confirmed' | 'failed';
+              fact: string;
+              docId?: string;
+              path?: string;
+              errorCode?: string;
+              errorReason?: string;
+            }
+          | undefined;
+        let clientVerifiedMemory = false;
+        const detectedFact = user.preferences.memoryEnabled
+          ? extractMemoryFactFromMessage(text, currentConv?.messages)
+          : null;
+        if (detectedFact) {
+          const verified = await saveAndVerifyFirestoreMemory({
+            key: detectedFact.key,
+            value: detectedFact.value,
+            category: 'instruction',
+            approved: true,
+          });
+          if (verified.ok) {
+            clientVerifiedMemory = true;
+            addLocalMemory(verified.savedValue, {
+              key: detectedFact.key,
+              value: verified.savedValue,
+              category: 'instruction',
+              serverId: verified.id,
+              createdAt: new Date().toISOString(),
+            });
+            setMemorySaveBanner({
+              ok: true,
+              message: `Ho gaya, yaad rakh liya · Verified in Firestore (${verified.path}, ${verified.count ?? 0} total).`,
+            });
+            firestoreMemoryStatus = {
+              status: 'confirmed',
+              fact: verified.savedValue,
+              docId: verified.id,
+              path: verified.path,
+            };
+          } else {
+            clientVerifiedMemory = true;
+            setMemorySaveBanner({
+              ok: false,
+              message: `Memory save FAILED — Firestore mein save nahi hua.`,
+              errorCode: verified.errorCode,
+              errorReason: verified.errorReason,
+            });
+            firestoreMemoryStatus = {
+              status: 'failed',
+              fact: verified.savedValue,
+              errorCode: verified.errorCode,
+              errorReason: verified.errorReason,
+            };
+          }
+        }
+
         const token = getStoredToken();
+        const clientMemories = loadLocalMemories();
         const res = await fetch('/api/chat/stream', {
           method: 'POST',
           headers: {
@@ -687,6 +775,8 @@ export function HomeDashboard({
             message: text,
             preferredLanguage: user.preferences.language,
             location: userLocation ?? undefined,
+            clientMemories,
+            ...(firestoreMemoryStatus ? { firestoreMemoryStatus } : {}),
           }),
           signal: ctrl.signal,
         });
@@ -717,25 +807,38 @@ export function HomeDashboard({
                 message?: ChatMessage | string;
                 memory?: MemoryItem;
               };
-              if (evt.type === 'memorySaved' && evt.memory && typeof evt.memory === 'object') {
-                addLocalMemory(evt.memory.value, {
-                  key: evt.memory.key,
-                  value: evt.memory.value,
-                  category: evt.memory.category,
-                  serverId: evt.memory.id,
-                  createdAt: evt.memory.createdAt,
+              if (evt.type === 'memorySaved' && evt.memory && typeof evt.memory === 'object' && !clientVerifiedMemory) {
+                const srvMem = evt.memory;
+                void saveAndVerifyFirestoreMemory({
+                  id: srvMem.id,
+                  key: srvMem.key,
+                  value: srvMem.value,
+                  date: (srvMem.createdAt || new Date().toISOString()).slice(0, 10),
+                  category: srvMem.category,
+                  approved: srvMem.approved ?? true,
+                  legacyUserId: srvMem.userId,
+                }).then((verified) => {
+                  if (verified.ok) {
+                    addLocalMemory(verified.savedValue, {
+                      key: srvMem.key,
+                      value: verified.savedValue,
+                      category: srvMem.category,
+                      serverId: verified.id,
+                      createdAt: srvMem.createdAt,
+                    });
+                    setMemorySaveBanner({
+                      ok: true,
+                      message: `Ho gaya, yaad rakh liya · Verified in Firestore (${verified.path}, ${verified.count ?? 0} total).`,
+                    });
+                  } else {
+                    setMemorySaveBanner({
+                      ok: false,
+                      message: 'Memory save FAILED — Firestore mein save nahi hua.',
+                      errorCode: verified.errorCode,
+                      errorReason: verified.errorReason,
+                    });
+                  }
                 });
-                if (auth.currentUser?.uid && auth.currentUser.emailVerified) {
-                  void saveFirestoreMemory(auth.currentUser.uid, {
-                    id: evt.memory.id,
-                    key: evt.memory.key,
-                    value: evt.memory.value,
-                    date: (evt.memory.createdAt || new Date().toISOString()).slice(0, 10),
-                    category: evt.memory.category,
-                    approved: evt.memory.approved ?? true,
-                    legacyUserId: evt.memory.userId,
-                  }).catch(() => {});
-                }
               } else if (evt.type === 'delta' && evt.text) {
                 assembled += evt.text;
                 setStreamingText(assembled);
@@ -901,7 +1004,19 @@ export function HomeDashboard({
 
   const versionDisplay = status
     ? `v${status.version} (${status.versionCode})`
-    : 'v2.0.8 (208)';
+    : 'v2.0.9 (209)';
+
+  const effectiveMemoryCount =
+    firestoreConnected && firestoreMemoryCount !== null
+      ? firestoreMemoryCount
+      : (status?.liveStats.longTermMemory ?? null);
+
+  const effectiveMemoryStatusLine =
+    firestoreConnected && firestoreMemoryCount !== null
+      ? `Firestore permanent memory · ${firestoreMemoryCount} saved facts · ${status?.memorySubsystem?.totalConversations ?? conversations.length} threads`
+      : firestoreError
+        ? `Firestore error [${firestoreError.code}]: ${firestoreError.reason}`
+        : status?.memoryStatusLine || 'Permanent memory connecting — reading on every start.';
 
   return (
     <div className="relative flex min-h-[calc(100vh-5.5rem)] flex-col pb-32">
@@ -1042,8 +1157,50 @@ export function HomeDashboard({
         </h1>
 
         <p className="mt-1 max-w-lg text-xs text-slate-600 sm:text-sm dark:text-slate-300">
-          {status?.memoryStatusLine || 'Permanent memory connecting — reading on every start.'}
+          {effectiveMemoryStatusLine}
         </p>
+
+        {!firestoreConnected && (
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 dark:border-amber-600/60 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>Cloud Firestore is not connected — memories will not save permanently until you sign in with Google.</span>
+            {onConnectFirestoreGoogle && (
+              <button
+                type="button"
+                onClick={onConnectFirestoreGoogle}
+                className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
+              >
+                Sign in with Google
+              </button>
+            )}
+          </div>
+        )}
+
+        {memorySaveBanner && (
+          <div
+            role="alert"
+            className={`mt-2 w-full max-w-lg rounded-xl border px-3 py-2 text-left text-xs ${
+              memorySaveBanner.ok
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-600/60 dark:bg-emerald-950/50 dark:text-emerald-100'
+                : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-600/60 dark:bg-rose-950/50 dark:text-rose-100'
+            }`}
+          >
+            <div className="font-semibold">{memorySaveBanner.message}</div>
+            {memorySaveBanner.errorCode && (
+              <div className="mt-0.5 break-words opacity-90">
+                Code: <span className="font-mono font-semibold">{memorySaveBanner.errorCode}</span> · Reason: {memorySaveBanner.errorReason}
+              </div>
+            )}
+            {!memorySaveBanner.ok && memorySaveBanner.errorCode === 'auth/not-signed-in' && onConnectFirestoreGoogle && (
+              <button
+                type="button"
+                onClick={onConnectFirestoreGoogle}
+                className="mt-1.5 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+              >
+                Sign in with Google
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="mt-1 text-[11px] font-semibold tracking-wide text-slate-500 tabular-nums dark:text-slate-400">
           {versionDisplay}
@@ -1053,7 +1210,7 @@ export function HomeDashboard({
         {/* Five Live Number Chips under Title */}
         <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
           {[
-            { label: 'Long-term memory', value: status?.liveStats.longTermMemory ?? '—' },
+            { label: 'Long-term memory', value: effectiveMemoryCount ?? '—' },
             { label: 'Turns', value: status?.liveStats.turns ?? '—' },
             { label: 'Context', value: status?.liveStats.context ?? '—' },
             { label: 'References', value: status?.liveStats.references ?? '—' },

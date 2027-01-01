@@ -597,6 +597,7 @@ async function startServer() {
       recentMessages = [],
       editMessageId,
       regenerateFromMessageId,
+      firestoreMemoryStatus,
     } = (req.body ?? {}) as {
       conversationId?: string;
       message: string;
@@ -612,6 +613,14 @@ async function startServer() {
       recentMessages?: RecentMessageContext[];
       editMessageId?: string;
       regenerateFromMessageId?: string;
+      firestoreMemoryStatus?: {
+        status: 'confirmed' | 'failed' | 'unverified';
+        fact?: string;
+        docId?: string;
+        path?: string;
+        errorCode?: string;
+        errorReason?: string;
+      };
     };
 
     const userText = String(message ?? '').trim();
@@ -761,9 +770,19 @@ async function startServer() {
           ? detectExplicitMemoryFact(userText, conv.messages.slice(0, -1))
           : null;
       let savedMemoryItem = null;
-      if (explicitMem) {
-        savedMemoryItem = upsertMemoryByValue(user.id, explicitMem.key, explicitMem.value, 'instruction');
-        sendEvent({ type: 'memorySaved', memory: savedMemoryItem });
+      const clientMemFailed = firestoreMemoryStatus?.status === 'failed';
+      const clientMemConfirmed = firestoreMemoryStatus?.status === 'confirmed';
+      if (explicitMem && !clientMemFailed) {
+        savedMemoryItem = upsertMemoryByValue(
+          user.id,
+          explicitMem.key,
+          firestoreMemoryStatus?.fact?.trim() || explicitMem.value,
+          'instruction',
+        );
+        // Only tell client to write when client has not already confirmed/failed Firestore
+        if (!clientMemConfirmed) {
+          sendEvent({ type: 'memorySaved', memory: savedMemoryItem, requiresFirestoreVerify: true });
+        }
       }
 
       // Direct Chat Image Editing Tool when user uploads/attaches or references an image with edit instructions
@@ -1137,9 +1156,17 @@ async function startServer() {
           `[Google Search Grounding ACTIVE for this request]: Search the live web via your connected Google Search tool before answering, and present accurate real-time results.`,
         );
       }
-      if (savedMemoryItem) {
+      if (firestoreMemoryStatus?.status === 'failed') {
         systemInstructionParts.push(
-          `Active Memory Saved Just Now: You just saved this fact to persistent memory: "${savedMemoryItem.value}". Confirm clearly and naturally in your reply that you have remembered it.`,
+          `CRITICAL MEMORY SAVE FAILURE: Saving "${firestoreMemoryStatus.fact || explicitMem?.value || 'this fact'}" to Firestore "memories" collection FAILED. Error code: ${firestoreMemoryStatus.errorCode || 'unknown'}. Reason: ${firestoreMemoryStatus.errorReason || 'Unknown error'}. You MUST clearly and honestly tell the user that saving FAILED (include the error code and reason). NEVER say "ho gaya", "yaad rakh liya", "I have saved it", or "I will remember".`,
+        );
+      } else if (firestoreMemoryStatus?.status === 'confirmed') {
+        systemInstructionParts.push(
+          `Active Memory CONFIRMED in Firestore: The fact "${firestoreMemoryStatus.fact || savedMemoryItem?.value || explicitMem?.value}" was written to Firestore (${firestoreMemoryStatus.path || 'memories'}) AND verified by reading it back from the server. Reply warmly and confirm: "ho gaya, yaad rakh liya" (in the user's language).`,
+        );
+      } else if (savedMemoryItem) {
+        systemInstructionParts.push(
+          `Memory Save Pending Firestore Verification: The fact "${savedMemoryItem.value}" was queued for Firestore write, but server-side read-back verification from Firestore has NOT completed yet. Do NOT falsely claim it is already confirmed in Firestore; tell the user clearly that you are saving it to Cloud Firestore and waiting for verification (or to sign in with Google if needed).`,
         );
       }
       if (navigationPayload) {
@@ -2138,14 +2165,16 @@ async function startServer() {
     res.json({ ok: true, memory: updated });
   };
 
-  // --- CONSENT-BASED MEMORY SYSTEM ---
-  app.get('/api/memory', requireAuth, handleListMemory);
-  app.get('/api/memories', requireAuth, handleListMemory);
+  const handleGetMemoryById = (req: AuthedRequest, res: express.Response) => {
+    const targetId = String(req.params.id ?? '').trim();
+    const found = listMemories(req.user!.id).find((m) => m.id === targetId);
+    if (!found) {
+      return res.status(404).json({ code: 'NOT_FOUND', error: `Memory record "${targetId}" not found.` });
+    }
+    return res.json({ ok: true, memory: found });
+  };
 
-  app.post('/api/memory', requireAuth, handleSaveMemory);
-  app.post('/api/memories', requireAuth, handleSaveMemory);
-
-  app.post('/api/memory/sync', requireAuth, (req: AuthedRequest, res) => {
+  const handleSyncMemory = (req: AuthedRequest, res: express.Response) => {
     const userId = req.user!.id;
     const incoming = Array.isArray(req.body?.memories) ? req.body.memories : [];
     const validCat = new Set(['profile', 'preference', 'project', 'instruction']);
@@ -2192,10 +2221,24 @@ async function startServer() {
       memories: listMemories(userId),
       syncedAt: now,
     });
-  });
+  };
+
+  // --- CONSENT-BASED MEMORY SYSTEM ---
+  app.get('/api/memory', requireAuth, handleListMemory);
+  app.get('/api/memories', requireAuth, handleListMemory);
+  app.get('/api/memory/:id', requireAuth, handleGetMemoryById);
+  app.get('/api/memories/:id', requireAuth, handleGetMemoryById);
+
+  app.post('/api/memory', requireAuth, handleSaveMemory);
+  app.post('/api/memories', requireAuth, handleSaveMemory);
+
+  app.post('/api/memory/sync', requireAuth, handleSyncMemory);
+  app.post('/api/memories/sync', requireAuth, handleSyncMemory);
 
   app.patch('/api/memory/:id', requireAuth, handlePatchMemory);
   app.patch('/api/memories/:id', requireAuth, handlePatchMemory);
+  app.put('/api/memory/:id', requireAuth, handlePatchMemory);
+  app.put('/api/memories/:id', requireAuth, handlePatchMemory);
 
   app.delete('/api/memory', requireAuth, (req: AuthedRequest, res) => {
     clearUserMemories(req.user!.id);

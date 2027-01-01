@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, KeyRound, Lock, Mail, User, UserPlus } from 'lucide-react';
 import { apiFetch, setStoredToken } from '../api';
+import { signInFirebaseForMemory } from '../firestoreMemory';
 import { RANI_BACKDROP_PATH, ScreenId, UserProfile } from '../types';
 import { RaniAvatar } from './RaniAvatar';
 
@@ -59,6 +60,20 @@ export function AuthScreens({ screen, onNavigate, onAuthenticated }: AuthScreens
       onAuthenticated(res.user, res.isReturning);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleConnect = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const fbUser = await signInFirebaseForMemory();
+      setInfo(`Google connected (${fbUser.email || fbUser.uid}) for Firestore Cloud Memory. Now sign in with your account password or Guest to enter.`);
+      if (!email && fbUser.email) setEmail(fbUser.email);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
     } finally {
       setLoading(false);
     }
@@ -208,6 +223,14 @@ export function AuthScreens({ screen, onNavigate, onAuthenticated }: AuthScreens
                 className="w-full min-h-[46px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm transition-colors disabled:opacity-60"
               >
                 {loading ? 'Signing In...' : 'Sign In'}
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleGoogleConnect()}
+                className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-medium text-xs transition-colors disabled:opacity-60"
+              >
+                Connect Google Account (Cloud Memory)
               </button>
             </form>
           ) : (
