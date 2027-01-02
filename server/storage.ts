@@ -212,6 +212,9 @@ export async function loginUser(
   if (!user) {
     throw new Error('INVALID_CREDENTIALS');
   }
+  if (!user.passwordHash) {
+    throw new Error('INVALID_CREDENTIALS');
+  }
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) {
     throw new Error('INVALID_CREDENTIALS');
@@ -224,6 +227,52 @@ export async function loginUser(
   if (!db.integrations[user.id]) {
     db.integrations[user.id] = DEFAULT_INTEGRATIONS();
   }
+  saveDb(db);
+  return { user, session, isReturning };
+}
+
+export function loginOrCreateFirebaseUser(profile: {
+  uid: string;
+  email: string;
+  name: string;
+  deviceLabel?: string;
+}): { user: UserRecord; session: SessionRecord; isReturning: boolean } {
+  const db = ensureDb();
+  const normalizedEmail = profile.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+  let user = db.users.find((u) => u.email === normalizedEmail && !u.isGuest);
+  let isReturning = false;
+
+  if (user) {
+    isReturning = user.loginCount >= 1;
+    user.lastLoginAt = now;
+    user.loginCount += 1;
+    if (!user.name || user.name === 'User') {
+      user.name = profile.name.trim() || normalizedEmail.split('@')[0];
+    }
+  } else {
+    user = {
+      id: createId('usr'),
+      name: profile.name.trim() || normalizedEmail.split('@')[0],
+      email: normalizedEmail,
+      passwordHash: '',
+      isGuest: false,
+      createdAt: now,
+      lastLoginAt: now,
+      loginCount: 1,
+      preferences: { ...DEFAULT_PREFERENCES },
+    };
+    db.users.push(user);
+  }
+
+  if (!db.integrations[user.id]) {
+    db.integrations[user.id] = DEFAULT_INTEGRATIONS();
+  }
+  const session = createSessionRecord(
+    user.id,
+    profile.deviceLabel?.trim() || 'RANI Android Native (Firebase Google)',
+  );
+  db.sessions.push(session);
   saveDb(db);
   return { user, session, isReturning };
 }

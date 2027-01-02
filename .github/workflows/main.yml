@@ -72,6 +72,20 @@ jobs:
           gradle "${GRADLE_ARGS[@]}"
           "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
 
+      - name: Print Release APK Signing SHA-1 & SHA-256
+        if: steps.signing.outputs.has_release_signing == 'true'
+        working-directory: android-app
+        run: |
+          CERTS=$("${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk)
+          echo "$CERTS"
+          {
+            echo "### Release APK Signing Fingerprints (\`com.ranai.assistant\`)"
+            echo '```text'
+            echo "$CERTS" | grep -E "Signer #1 certificate (SHA-1|SHA-256|MD5|DN)" || echo "$CERTS"
+            echo '```'
+            echo "Add SHA-1 and SHA-256 in **Firebase Console → Project Settings → Your apps → Android (\`com.ranai.assistant\`)**."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Signed Release APK
         if: steps.signing.outputs.has_release_signing == 'true'
         uses: actions/upload-artifact@v4
@@ -89,6 +103,20 @@ jobs:
             GRADLE_ARGS+=(-PRANI_BACKEND_BASE_URL="${BACKEND_URL}")
           fi
           gradle "${GRADLE_ARGS[@]}"
+
+      - name: Print Debug APK Signing SHA-1 & SHA-256
+        if: steps.signing.outputs.has_release_signing != 'true'
+        working-directory: android-app
+        run: |
+          CERTS=$("${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)
+          echo "$CERTS"
+          {
+            echo "### Debug APK Signing Fingerprints (\`com.ranai.assistant.debug\`)"
+            echo '```text'
+            echo "$CERTS" | grep -E "Signer #1 certificate (SHA-1|SHA-256|MD5|DN)" || echo "$CERTS"
+            echo '```'
+            echo "Add SHA-1 and SHA-256 in **Firebase Console → Project Settings → Your apps → Android (\`com.ranai.assistant.debug\`)**."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Debug APK
         if: steps.signing.outputs.has_release_signing != 'true'

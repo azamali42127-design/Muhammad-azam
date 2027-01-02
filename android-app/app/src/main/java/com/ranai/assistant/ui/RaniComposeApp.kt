@@ -132,6 +132,7 @@ import com.ranai.assistant.core.EngineStatusReport
 import com.ranai.assistant.core.ErrorRecoveryEngine
 import com.ranai.assistant.core.LanguageEngine
 import com.ranai.assistant.core.MasterMindAgent
+import com.ranai.assistant.core.NativeGoogleAuthManager
 import com.ranai.assistant.core.OwnerApprovalGate
 import com.ranai.assistant.core.PermissionManager
 import com.ranai.assistant.core.RaniLanguage
@@ -928,7 +929,46 @@ fun RaniComposeApp(
                         Text("RANI AI — MASTER MIND", style = MaterialTheme.typography.headlineMedium)
                         Spacer(Modifier.height(8.dp))
                         Text("Multilingual Android AI Assistant (Hindi, Urdu, Roman Urdu, English)")
-                        Spacer(Modifier.height(24.dp))
+                        Spacer(Modifier.height(20.dp))
+                        Button(
+                            enabled = !loading,
+                            onClick = {
+                                scope.launch {
+                                    loading = true
+                                    errorText = null
+                                    try {
+                                        val result = NativeGoogleAuthManager.signInWithGoogle(
+                                            context = context,
+                                            apiClient = apiClient,
+                                            securityManager = securityManager
+                                        )
+                                        isAuthenticated = true
+                                        historyLoaded = false
+                                        speakSafely(
+                                            "Welcome ${result.name}! Google sign-in verified.",
+                                            selectedLanguage
+                                        )
+                                        navController.navigate("home") { popUpTo("welcome") { inclusive = true } }
+                                    } catch (e: Exception) {
+                                        val msg = e.message?.takeIf { it.isNotBlank() }
+                                            ?: ErrorRecoveryEngine.humanMessage(e, selectedLanguage)
+                                        reportMessageWithVoice(msg, selectedLanguage)
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (loading) "Signing in with Google..." else "Continue with Google (Native)")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Or use Owner Email / Password backup",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
                         if (isSignUpMode) {
                             OutlinedTextField(
                                 value = fullName,
@@ -2956,6 +2996,7 @@ fun RaniComposeApp(
                         Button(onClick = {
                             scope.launch {
                                 runCatching { apiClient.postJson("/api/auth/logout", JSONObject()) }
+                                runCatching { NativeGoogleAuthManager.signOut(context) }
                                 securityManager.clearAll()
                                 messages.clear()
                                 activeConversationId = null

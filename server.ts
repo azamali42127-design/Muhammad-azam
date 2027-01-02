@@ -95,6 +95,7 @@ import {
   listServerProfiles,
   listWebsiteMonitors,
   listWhatsAppLogs,
+  loginOrCreateFirebaseUser,
   loginUser,
   markNotificationRead,
   patchToolSettings,
@@ -139,6 +140,7 @@ import {
   startWebsiteMonitorScheduler,
   validatePublicWebsiteUrl,
 } from './server/websiteMonitor.ts';
+import { FirebaseTokenError, verifyFirebaseIdToken } from './server/firebaseAuth.ts';
 import {
   getActiveFailoverHeaders,
   getFailoverStatusPublic,
@@ -430,6 +432,52 @@ async function startServer() {
         return res.status(401).json({ error: 'Invalid email or password.' });
       }
       res.status(500).json({ error: 'Sign-in failed. Please retry.' });
+    }
+  });
+
+  app.post('/api/auth/firebase', async (req, res) => {
+    try {
+      const rawToken =
+        typeof req.body?.idToken === 'string'
+          ? req.body.idToken
+          : typeof req.body?.firebaseIdToken === 'string'
+            ? req.body.firebaseIdToken
+            : '';
+      if (!rawToken.trim()) {
+        return res.status(400).json({
+          code: 'MISSING_TOKEN',
+          error: 'Firebase ID token is required.',
+        });
+      }
+      const verified = await verifyFirebaseIdToken(rawToken);
+      const { user, session, isReturning } = loginOrCreateFirebaseUser({
+        uid: verified.uid,
+        email: verified.email,
+        name: verified.name,
+        deviceLabel:
+          typeof req.body?.deviceLabel === 'string'
+            ? req.body.deviceLabel
+            : 'RANI Android Native (Firebase Google)',
+      });
+      res.json({
+        token: session.token,
+        user: sanitizeUser(user),
+        isReturning,
+        provider: 'firebase_google',
+        firebaseUid: verified.uid,
+      });
+    } catch (err) {
+      if (err instanceof FirebaseTokenError) {
+        if (err.status === 401 || err.status === 403) {
+          const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+          recordAuthFailureAndDetectHackAttempt(clientIp, `Firebase token rejected: ${err.code}`);
+        }
+        return res.status(err.status).json({ code: err.code, error: err.message });
+      }
+      res.status(500).json({
+        code: 'FIREBASE_LOGIN_FAILED',
+        error: 'Unable to verify Google/Firebase login right now. Please retry.',
+      });
     }
   });
 

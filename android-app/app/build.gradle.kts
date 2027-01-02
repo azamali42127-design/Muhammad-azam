@@ -8,6 +8,13 @@ plugins {
 val backendBaseUrl: String = project.findProperty("RANI_BACKEND_BASE_URL") as? String
     ?: "https://ais-pre-pi6wjttqkmaj3jbn7imh22-960087952807.asia-northeast1.run.app"
 val picovoiceAccessKey: String = project.findProperty("PICOVOICE_ACCESS_KEY") as? String ?: ""
+val firebaseProjectId: String = project.findProperty("FIREBASE_PROJECT_ID") as? String ?: "secret-quest-jv85f"
+val firebaseAppId: String = project.findProperty("FIREBASE_APP_ID") as? String ?: "1:954627941479:web:84d2275404cd4c502720c2"
+val firebaseApiKey: String = project.findProperty("FIREBASE_API_KEY") as? String ?: "AIzaSyAd2yeT9fdfyjwto4j8EfWAHBCitevtLjI"
+val firebaseAuthDomain: String = project.findProperty("FIREBASE_AUTH_DOMAIN") as? String ?: "secret-quest-jv85f.firebaseapp.com"
+val firebaseStorageBucket: String = project.findProperty("FIREBASE_STORAGE_BUCKET") as? String ?: "secret-quest-jv85f.firebasestorage.app"
+val firebaseSenderId: String = project.findProperty("FIREBASE_SENDER_ID") as? String ?: "954627941479"
+val googleWebClientId: String = project.findProperty("GOOGLE_WEB_CLIENT_ID") as? String ?: "954627941479-avd4mrmm4gt2qof6ev471lr8locm6gpv.apps.googleusercontent.com"
 
 android {
     namespace = "com.ranai.assistant"
@@ -17,12 +24,19 @@ android {
         applicationId = "com.ranai.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 211
-        versionName = "2.1.1"
+        versionCode = 26
+        versionName = "2.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
         buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$picovoiceAccessKey\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"$firebaseProjectId\"")
+        buildConfigField("String", "FIREBASE_APP_ID", "\"$firebaseAppId\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
+        buildConfigField("String", "FIREBASE_AUTH_DOMAIN", "\"$firebaseAuthDomain\"")
+        buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"$firebaseStorageBucket\"")
+        buildConfigField("String", "FIREBASE_SENDER_ID", "\"$firebaseSenderId\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     }
 
     val keystorePath = System.getenv("RANI_KEYSTORE_PATH")
@@ -111,7 +125,11 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
 
-    // Google Credential / OAuth for Gmail & Calendar (optional user sign-in)
+    // Native Android Credential Manager + Google ID + Firebase Auth (no browser redirect)
     implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-auth")
     implementation("com.google.android.gms:play-services-location:21.3.0")
 }
